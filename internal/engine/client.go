@@ -1,8 +1,13 @@
 package engine
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -10,7 +15,7 @@ import (
 )
 
 var (
-	Version           = "2.0"
+	Version           = "2.1"
 	defaultClientOnce sync.Once
 	defaultClient     *http.Client
 	UserAgent         string
@@ -39,14 +44,17 @@ func (t *userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error
 
 func NewSSRFTransport() *http.Transport {
 	return &http.Transport{
-		DialContext:           SSRFDialContext,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   25,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return SSRFDialContextWithPolicy(ctx, network, address, UpstreamPolicy())
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		MaxConnsPerHost:       128,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		ForceAttemptHTTP2:     true,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
@@ -58,6 +66,34 @@ func GetHTTPClient() *http.Client {
 		defaultClient = &http.Client{
 			Transport: &userAgentTransport{base: NewSSRFTransport()},
 			Timeout:   35 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+					return fmt.Errorf("blocked non-http redirect scheme: %s", req.URL.Scheme)
+				}
+				if len(via) >= 5 {
+					return errors.New("stopped after 5 redirects")
+				}
+				for _, prev := range via {
+					if prev.URL.Scheme == "https" && req.URL.Scheme == "http" {
+						return errors.New("disallowed scheme downgrade from https to http")
+					}
+				}
+				host := req.URL.Hostname()
+				if ip, err := netip.ParseAddr(host); err == nil {
+					ip = ip.WithZone("").Unmap()
+					if IsRestrictedIPWithPolicy(ip, UpstreamPolicy()) {
+						return ErrRestrictedIP
+					}
+				} else if ip, ok := ParseLooseIPv4(host); ok {
+					ip = ip.WithZone("").Unmap()
+					if IsRestrictedIPWithPolicy(ip, UpstreamPolicy()) {
+						return ErrRestrictedIP
+					}
+				} else if UpstreamPolicy() == PolicyPublic && IsInternalHostname(host) {
+					return ErrRestrictedIP
+				}
+				return nil
+			},
 		}
 	})
 	return defaultClient

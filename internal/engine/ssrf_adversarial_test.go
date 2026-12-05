@@ -3,12 +3,11 @@ package engine
 import (
 	"context"
 	"net/netip"
-	"os"
 	"testing"
 )
 
 func TestParseLooseIPv4_And_SSRF(t *testing.T) {
-	_ = os.Unsetenv("ALLOW_PRIVATE_TARGETS")
+	t.Setenv("ALLOW_PRIVATE_TARGETS", "")
 
 	evasiveTargets := []struct {
 		input       string
@@ -46,7 +45,6 @@ func TestParseLooseIPv4_And_SSRF(t *testing.T) {
 				t.Errorf("IsRestrictedIP(%s) = %v; want %v", tc.input, got, tc.restricted)
 			}
 
-			// Verify SSRFDialContext directly rejects it
 			_, err := SSRFDialContext(context.Background(), "tcp", tc.input+":80")
 			if err == nil {
 				t.Errorf("SSRFDialContext failed to block restricted evasive target %q", tc.input)

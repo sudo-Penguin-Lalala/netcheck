@@ -4,78 +4,322 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+)
+
+type TargetPolicy string
+
+const (
+	PolicyPublic       TargetPolicy = "public"
+	PolicyHomelab      TargetPolicy = "homelab"
+	PolicyUnrestricted TargetPolicy = "unrestricted"
 )
 
 var (
 	ErrRestrictedIP = errors.New("403 Forbidden: Target resolves to restricted private or reserved IP")
 
-	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
-	benchmarkingIPv4 = netip.MustParsePrefix("198.18.0.0/15")
-	docNet1          = netip.MustParsePrefix("192.0.2.0/24")
-	docNet2          = netip.MustParsePrefix("198.51.100.0/24")
-	docNet3          = netip.MustParsePrefix("203.0.113.0/24")
-	classEIPv4       = netip.MustParsePrefix("240.0.0.0/4")
-	thisNetworkIPv4  = netip.MustParsePrefix("0.0.0.0/8")
-	docIPv6          = netip.MustParsePrefix("2001:db8::/32")
-	nat64Prefix      = netip.MustParsePrefix("64:ff9b::/96")
-	nat64LocalPrefix = netip.MustParsePrefix("64:ff9b:1::/48")
-	sixToFourPrefix  = netip.MustParsePrefix("2002::/16")
+	nat64WellKnown = netip.MustParsePrefix("64:ff9b::/96")
+	nat64LocalUse  = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixToFour      = netip.MustParsePrefix("2002::/16")
+	teredoPrefix   = netip.MustParsePrefix("2001::/32")
+	benchmarkingV4 = netip.MustParsePrefix("198.18.0.0/15")
+	cgnatV4        = netip.MustParsePrefix("100.64.0.0/10")
+	docV4_1        = netip.MustParsePrefix("192.0.2.0/24")
+	docV4_2        = netip.MustParsePrefix("198.51.100.0/24")
+	docV4_3        = netip.MustParsePrefix("203.0.113.0/24")
+	classEV4       = netip.MustParsePrefix("240.0.0.0/4")
+	thisNetworkV4  = netip.MustParsePrefix("0.0.0.0/8")
+	docV6          = netip.MustParsePrefix("2001:db8::/32")
+	discardV6      = netip.MustParsePrefix("100::/64")
+	siitV6         = netip.MustParsePrefix("::ffff:0:0:0/96")
+	benchmarkingV6 = netip.MustParsePrefix("2001:2::/48")
+	orchidV6       = netip.MustParsePrefix("2001:10::/28")
+	orchidV2V6     = netip.MustParsePrefix("2001:20::/28")
+	sixBoneV6      = netip.MustParsePrefix("3ffe::/16")
+
+	awsIMDSv2        = netip.MustParsePrefix("fd00:ec2::254/128")
+	aliIMDS          = netip.MustParsePrefix("100.100.100.200/32")
+	azureWireV4      = netip.MustParsePrefix("168.63.129.16/32")
+	linkLocalV4      = netip.MustParsePrefix("169.254.0.0/16")
+	linkLocalV6      = netip.MustParsePrefix("fe80::/10")
+	siteLocalV6      = netip.MustParsePrefix("fec0::/10")
+	ietfProtoV4      = netip.MustParsePrefix("192.0.0.0/24")
+	sixToFourRelayV4 = netip.MustParsePrefix("192.88.99.0/24")
+	loopbackV4       = netip.MustParsePrefix("127.0.0.0/8")
+
+	warnLegacyOnce        sync.Once
+	warnUnrestrictedOnce  sync.Once
+	warnInvalidPolicyOnce sync.Once
+
+	internalDNSSuffixes = []string{
+		".local",
+		".internal",
+		".home.arpa",
+		".localhost",
+		".localdomain",
+		".lan",
+		".home",
+		".corp",
+	}
 )
 
-func AllowPrivateTargets() bool {
-	v := strings.TrimSpace(os.Getenv("ALLOW_PRIVATE_TARGETS"))
-	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+// HasInternalDNSSuffix reports whether host ends with a reserved or internal DNS suffix,
+// ignoring case and any trailing dot.
+func HasInternalDNSSuffix(host string) bool {
+	lower := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
+	if lower == "" {
+		return false
+	}
+	for _, suffix := range internalDNSSuffixes {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
-func IsRestrictedIP(addr netip.Addr) bool {
-	// Unmap ::ffff:127.0.0.1 to catch dual-stack loopbacks
-	addr = addr.Unmap()
-	if addr.Zone() != "" {
-		return true
+// IsInternalHostname reports whether host is a single-label hostname or uses an internal DNS suffix,
+// ignoring case and any trailing dot.
+func IsInternalHostname(host string) bool {
+	lower := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
+	if lower == "" {
+		return false
 	}
-	if !addr.IsValid() {
-		return true
+	return !strings.Contains(lower, ".") || HasInternalDNSSuffix(lower)
+}
+
+func legacyHomelab() bool {
+	legacy := strings.TrimSpace(os.Getenv("ALLOW_PRIVATE_TARGETS"))
+	return legacy == "1" || strings.EqualFold(legacy, "true") || strings.EqualFold(legacy, "yes")
+}
+
+// GetTargetPolicy resolves the active policy from TARGET_POLICY or falls back to legacy ALLOW_PRIVATE_TARGETS.
+func GetTargetPolicy() TargetPolicy {
+	val := strings.ToLower(strings.TrimSpace(os.Getenv("TARGET_POLICY")))
+	switch val {
+	case "homelab":
+		return PolicyHomelab
+	case "unrestricted":
+		warnUnrestrictedOnce.Do(func() {
+			log.Println("[WARN] TARGET_POLICY=unrestricted is active: SSRF protection disabled. DO NOT expose to public internet.")
+		})
+		return PolicyUnrestricted
+	case "public":
+		return PolicyPublic
+	case "":
+		// unset: fall through to legacy
+	default:
+		effective := PolicyPublic
+		if legacyHomelab() {
+			effective = PolicyHomelab
+		}
+		warnInvalidPolicyOnce.Do(func() {
+			log.Printf("[WARN] TARGET_POLICY=%q invalid (want public|homelab|unrestricted); effective policy=%s", val, effective)
+		})
 	}
 
-	if addr.IsPrivate() ||
-		addr.IsLoopback() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() {
+	if legacyHomelab() {
+		warnLegacyOnce.Do(func() {
+			log.Println("[WARN] Legacy ALLOW_PRIVATE_TARGETS is set; mapping to TARGET_POLICY=homelab (unrestricted is prohibited).")
+		})
+		return PolicyHomelab
+	}
+	return PolicyPublic
+}
+
+// UpstreamPolicy is policy for server-chosen upstream fetches (Globalping, WHOIS/RDAP, geo):
+// homelab must not widen them to LAN. Only user-chosen local tools use ambient policy.
+func UpstreamPolicy() TargetPolicy {
+	if GetTargetPolicy() == PolicyUnrestricted {
+		return PolicyUnrestricted
+	}
+	return PolicyPublic
+}
+
+// AllowPrivateTargets preserves backward compatibility with boolean checks.
+func AllowPrivateTargets() bool {
+	return GetTargetPolicy() != PolicyPublic
+}
+
+func isPermanentlyRestricted(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	if addr.Is4() {
+		return loopbackV4.Contains(addr) ||
+			linkLocalV4.Contains(addr) ||
+			thisNetworkV4.Contains(addr) ||
+			aliIMDS.Contains(addr) ||
+			azureWireV4.Contains(addr)
+	}
+	return linkLocalV6.Contains(addr) ||
+		siteLocalV6.Contains(addr) ||
+		awsIMDSv2.Contains(addr) ||
+		docV6.Contains(addr) ||
+		discardV6.Contains(addr)
+}
+
+func checkTransitionV6(addr netip.Addr, policy TargetPolicy) bool {
+	b := addr.As16()
+	checkV4 := func(v4 netip.Addr) bool {
+		if policy == PolicyHomelab {
+			return isPermanentlyRestricted(v4)
+		}
+		return IsRestrictedIPWithPolicy(v4, PolicyPublic)
+	}
+
+	// IPv4-compatible IPv6
+	isV4Compat := true
+	for i := 0; i < 12; i++ {
+		if b[i] != 0 {
+			isV4Compat = false
+			break
+		}
+	}
+	if isV4Compat {
+		return checkV4(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+	}
+
+	// ISATAP (RFC 5214)
+	if (b[8] == 0x00 || b[8] == 0x02) && b[9] == 0x00 && b[10] == 0x5e && b[11] == 0xfe {
+		if checkV4(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})) {
+			return true
+		}
+	}
+
+	// Teredo (RFC 4380)
+	if teredoPrefix.Contains(addr) {
+		serverV4 := netip.AddrFrom4([4]byte{b[4], b[5], b[6], b[7]})
+		clientV4 := netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]})
+		if checkV4(serverV4) || checkV4(clientV4) {
+			return true
+		}
+	}
+
+	// 6to4 (RFC 3056)
+	if sixToFour.Contains(addr) {
+		if checkV4(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]})) {
+			return true
+		}
+	}
+
+	// SIIT (RFC 2765 / RFC 6145)
+	if siitV6.Contains(addr) {
+		if policy != PolicyHomelab {
+			return true
+		}
+		return checkV4(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+	}
+
+	// NAT64 (RFC 6052 / RFC 8215)
+	if nat64WellKnown.Contains(addr) {
+		return checkV4(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
+	}
+	if nat64LocalUse.Contains(addr) {
+		if policy != PolicyHomelab {
+			return true
+		}
+		v4From48 := netip.AddrFrom4([4]byte{b[6], b[7], b[9], b[10]})
+		v4From56 := netip.AddrFrom4([4]byte{b[7], b[9], b[10], b[11]})
+		v4From64 := netip.AddrFrom4([4]byte{b[9], b[10], b[11], b[12]})
+		v4From96 := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		// Pure /96 embedding (64:ff9b:1::x.x.x.x)
+		if b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 {
+			return v4From96.IsUnspecified() || isPermanentlyRestricted(v4From96)
+		}
+		// /64 embedding (64:ff9b:1:0:xxxx:xxxx::)
+		if b[6] == 0 && b[7] == 0 && b[8] == 0 {
+			if v4From64.IsUnspecified() && v4From96.IsUnspecified() {
+				return true
+			}
+			return (!v4From64.IsUnspecified() && isPermanentlyRestricted(v4From64)) ||
+				(!v4From96.IsUnspecified() && isPermanentlyRestricted(v4From96))
+		}
+		if v4From48.IsUnspecified() && v4From56.IsUnspecified() && v4From64.IsUnspecified() && v4From96.IsUnspecified() {
+			return true
+		}
+		for _, cand := range []netip.Addr{v4From48, v4From56, v4From64, v4From96} {
+			if !cand.IsUnspecified() && isPermanentlyRestricted(cand) {
+				return true
+			}
+		}
+		return false
+	}
+
+	return false
+}
+
+// IsRestrictedIP reports whether an address is restricted under the current target policy.
+func IsRestrictedIP(addr netip.Addr) bool {
+	return IsRestrictedIPWithPolicy(addr, GetTargetPolicy())
+}
+
+// IsRestrictedIPWithPolicy reports whether an address is restricted under an explicit target policy.
+func IsRestrictedIPWithPolicy(addr netip.Addr, policy TargetPolicy) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return true
+	}
+	addr = addr.Unmap()
+
+	if policy == PolicyUnrestricted {
+		return false
+	}
+
+	if policy == PolicyHomelab {
+		if isPermanentlyRestricted(addr) {
+			return true
+		}
+		if addr.Is4() {
+			return false
+		}
+		return checkTransitionV6(addr, PolicyHomelab)
+	}
+
+	// PolicyPublic (default)
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
 		return true
 	}
 
 	if addr.Is4() {
-		return cgnatPrefix.Contains(addr) ||
-			benchmarkingIPv4.Contains(addr) ||
-			docNet1.Contains(addr) ||
-			docNet2.Contains(addr) ||
-			docNet3.Contains(addr) ||
-			classEIPv4.Contains(addr) ||
-			thisNetworkIPv4.Contains(addr)
+		return cgnatV4.Contains(addr) ||
+			benchmarkingV4.Contains(addr) ||
+			docV4_1.Contains(addr) ||
+			docV4_2.Contains(addr) ||
+			docV4_3.Contains(addr) ||
+			classEV4.Contains(addr) ||
+			thisNetworkV4.Contains(addr) ||
+			ietfProtoV4.Contains(addr) ||
+			sixToFourRelayV4.Contains(addr) ||
+			aliIMDS.Contains(addr) ||
+			azureWireV4.Contains(addr)
 	}
 
-	if nat64Prefix.Contains(addr) {
-		b := addr.As16()
-		return IsRestrictedIP(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
-	}
-	if nat64LocalPrefix.Contains(addr) {
-		b := addr.As16()
-		return IsRestrictedIP(netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}))
-	}
-	if sixToFourPrefix.Contains(addr) {
-		b := addr.As16()
-		return IsRestrictedIP(netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}))
+	if checkTransitionV6(addr, PolicyPublic) {
+		return true
 	}
 
-	return docIPv6.Contains(addr)
+	return docV6.Contains(addr) ||
+		discardV6.Contains(addr) ||
+		awsIMDSv2.Contains(addr) ||
+		siteLocalV6.Contains(addr) ||
+		siitV6.Contains(addr) ||
+		benchmarkingV6.Contains(addr) ||
+		orchidV6.Contains(addr) ||
+		orchidV2V6.Contains(addr) ||
+		sixBoneV6.Contains(addr)
 }
 
 // ParseLooseIPv4 handles legacy POSIX inet_aton formats (octal, hex, dwords, short notation)
@@ -146,75 +390,235 @@ func ParseLooseIPv4(s string) (netip.Addr, bool) {
 	return netip.AddrFrom4(b), true
 }
 
-// SSRFDialContext dials the resolved IP directly to eliminate TOCTOU DNS rebinding.
-func SSRFDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
+// SSRFDialContext resolves target addresses and connects only to non-restricted IPs.
+func SSRFDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return SSRFDialContextWithPolicy(ctx, network, address, GetTargetPolicy())
+}
+
+func SSRFDialContextWithPolicy(ctx context.Context, network, address string, policy TargetPolicy) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return nil, fmt.Errorf("invalid address %q: %w", addr, err)
+		return nil, fmt.Errorf("invalid address %q: %w", address, err)
 	}
 
-	allowPrivate := AllowPrivateTargets()
+	var validatedIPs []netip.Addr
 
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if !allowPrivate && IsRestrictedIP(ip) {
+	if looseIP, ok := ParseLooseIPv4(host); ok {
+		clean := looseIP.WithZone("").Unmap()
+		if IsRestrictedIPWithPolicy(clean, policy) {
 			return nil, ErrRestrictedIP
 		}
-		dialer := net.Dialer{Timeout: 10 * time.Second}
-		return dialer.DialContext(ctx, network, addr)
-	}
-
-	if ip, ok := ParseLooseIPv4(host); ok {
-		if !allowPrivate && IsRestrictedIP(ip) {
+		validatedIPs = []netip.Addr{clean}
+	} else if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return nil, ErrRestrictedIP // reject zone, never strip it
+		}
+		clean := ip.Unmap()
+		if IsRestrictedIPWithPolicy(clean, policy) {
 			return nil, ErrRestrictedIP
 		}
-		dialer := net.Dialer{Timeout: 10 * time.Second}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-	}
-
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("dns resolution failed for %q: %w", host, err)
-	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("no IP addresses found for %q", host)
-	}
-
-	var safeIPs []netip.Addr
-	for _, ipAddr := range ips {
-		addr, ok := netip.AddrFromSlice(ipAddr.IP)
-		if !ok {
-			continue
+		validatedIPs = []netip.Addr{clean}
+	} else {
+		if policy == PolicyPublic && IsInternalHostname(host) {
+			return nil, ErrRestrictedIP
 		}
-		addr = addr.Unmap()
-
-		if !allowPrivate && IsRestrictedIP(addr) {
-			return nil, fmt.Errorf("%w: %s (%s)", ErrRestrictedIP, host, addr)
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, fmt.Errorf("dns resolution failed for %q: %w", host, err)
 		}
-		safeIPs = append(safeIPs, addr)
-	}
-
-	if len(safeIPs) == 0 {
-		return nil, fmt.Errorf("no valid IP addresses for %q", host)
-	}
-
-	var chosenIP netip.Addr
-	for _, ip := range safeIPs {
-		if network == "tcp4" && ip.Is4() {
-			chosenIP = ip
-			break
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("no IP addresses resolved for %q", host)
 		}
-		if network == "tcp6" && ip.Is6() {
-			chosenIP = ip
-			break
+		validatedIPs = make([]netip.Addr, 0, len(addrs))
+		for _, a := range addrs {
+			if a.Zone() != "" {
+				return nil, ErrRestrictedIP
+			}
+			clean := a.Unmap()
+			if IsRestrictedIPWithPolicy(clean, policy) {
+				return nil, fmt.Errorf("%w: %s (%s)", ErrRestrictedIP, host, clean)
+			}
+			validatedIPs = append(validatedIPs, clean)
 		}
 	}
-	if !chosenIP.IsValid() {
-		chosenIP = safeIPs[0]
-	}
 
-	dialer := net.Dialer{
+	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
-	return dialer.DialContext(ctx, network, net.JoinHostPort(chosenIP.String(), port))
+
+	var filtered []netip.Addr
+	for _, ip := range validatedIPs {
+		if strings.HasSuffix(network, "4") && !ip.Is4() {
+			continue
+		}
+		if strings.HasSuffix(network, "6") && !ip.Is6() {
+			continue
+		}
+		filtered = append(filtered, ip)
+	}
+	if len(filtered) == 0 {
+		return nil, fmt.Errorf("no matching IP family for network %q", network)
+	}
+	if len(filtered) > 8 {
+		filtered = filtered[:8]
+	}
+	if len(filtered) == 1 {
+		return dialer.DialContext(ctx, network, net.JoinHostPort(filtered[0].String(), port))
+	}
+
+	// Dual-stack Happy Eyeballs style race so a blackholed family does not stall the whole budget.
+	var primaries, fallbacks []netip.Addr
+	firstIsV4 := filtered[0].Is4()
+	for _, ip := range filtered {
+		if ip.Is4() == firstIsV4 {
+			primaries = append(primaries, ip)
+		} else {
+			fallbacks = append(fallbacks, ip)
+		}
+	}
+	if len(fallbacks) == 0 {
+		var lastErr error
+		for _, ip := range primaries {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+
+	dialList := func(dCtx context.Context, ips []netip.Addr) (net.Conn, error) {
+		var lastErr error
+		for _, ip := range ips {
+			if dCtx.Err() != nil {
+				return nil, dCtx.Err()
+			}
+			conn, err := dialer.DialContext(dCtx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	dialCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	ch := make(chan dialResult, 2)
+	primaryFailed := make(chan struct{})
+	go func() {
+		conn, err := dialList(dialCtx, primaries)
+		if err != nil {
+			close(primaryFailed)
+		}
+		ch <- dialResult{conn: conn, err: err}
+	}()
+	go func() {
+		timer := time.NewTimer(300 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-dialCtx.Done():
+			ch <- dialResult{err: dialCtx.Err()}
+			return
+		case <-primaryFailed:
+		case <-timer.C:
+		}
+		conn, err := dialList(dialCtx, fallbacks)
+		ch <- dialResult{conn: conn, err: err}
+	}()
+
+	var firstErr error
+	for i := 0; i < 2; i++ {
+		res := <-ch
+		if res.err == nil && res.conn != nil {
+			cancel()
+			go func(remaining int) {
+				for j := 0; j < remaining; j++ {
+					if r := <-ch; r.conn != nil {
+						r.conn.Close()
+					}
+				}
+			}(1 - i)
+			return res.conn, nil
+		}
+		if firstErr == nil {
+			firstErr = res.err
+		}
+	}
+	return nil, firstErr
+}
+
+// IsSafeTarget validates that the target hostname or IP string does not resolve to a restricted address.
+func IsSafeTarget(ctx context.Context, target string) error {
+	return isSafeTarget(ctx, target, GetTargetPolicy())
+}
+
+// IsSafeRemoteTarget validates a target that will be submitted to a remote
+// probe (Globalping). A remote probe cannot reach the operator's LAN, and
+// internal names/IPs must not leave the network, so homelab mode does not
+// relax this check: anything but unrestricted validates as public.
+func IsSafeRemoteTarget(ctx context.Context, target string) error {
+	if GetTargetPolicy() == PolicyUnrestricted {
+		return isSafeTarget(ctx, target, PolicyUnrestricted)
+	}
+	return isSafeTarget(ctx, target, PolicyPublic)
+}
+
+func isSafeTarget(ctx context.Context, target string, policy TargetPolicy) error {
+	target = strings.TrimSpace(target)
+	if target == "" || strings.ContainsAny(target, " /?#") {
+		return errors.New("invalid target: format error")
+	}
+
+	if policy == PolicyUnrestricted {
+		return nil
+	}
+
+	if looseIP, ok := ParseLooseIPv4(target); ok {
+		if IsRestrictedIPWithPolicy(looseIP, policy) {
+			return ErrRestrictedIP
+		}
+		return nil
+	}
+
+	if ip, err := netip.ParseAddr(target); err == nil {
+		if IsRestrictedIPWithPolicy(ip, policy) {
+			return ErrRestrictedIP
+		}
+		return nil
+	}
+
+	if policy == PolicyPublic && IsInternalHostname(target) {
+		return ErrRestrictedIP
+	}
+
+	// Hostname resolution
+	lookupCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		lookupCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(lookupCtx, "ip", target)
+	if err != nil {
+		return fmt.Errorf("target resolution failed: %w", err)
+	}
+	if len(addrs) == 0 {
+		return fmt.Errorf("no IP addresses resolved for %q", target)
+	}
+
+	for _, addr := range addrs {
+		if IsRestrictedIPWithPolicy(addr, policy) {
+			return fmt.Errorf("%w: %s resolves to %s", ErrRestrictedIP, target, addr)
+		}
+	}
+
+	return nil
 }

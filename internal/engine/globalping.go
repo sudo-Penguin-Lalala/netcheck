@@ -4,18 +4,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
-	defaultAPIBase   = "https://api.globalping.io/v1"
-	pollTimeout      = 35 * time.Second
-	maxUpstreamBytes = 2 * 1024 * 1024 // 2 MB cap
+	defaultAPIBase     = "https://api.globalping.io/v1"
+	pollTimeout        = 35 * time.Second
+	measurementTimeout = 50 * time.Second
+	maxUpstreamBytes   = 2 * 1024 * 1024
 )
 
 var (
@@ -49,7 +57,17 @@ func (e *GlobalpingError) Error() string {
 }
 
 type Location struct {
-	Magic string `json:"magic"`
+	Magic     string `json:"magic,omitempty"`
+	Continent string `json:"continent,omitempty"`
+}
+
+var continentCodes = map[string]struct{}{
+	"NA": {},
+	"EU": {},
+	"AS": {},
+	"SA": {},
+	"AF": {},
+	"OC": {},
 }
 
 func NormalizeLocation(loc string) string {
@@ -60,21 +78,43 @@ func NormalizeLocation(loc string) string {
 	return "world"
 }
 
-// nil location lets Globalping route to the nearest probes automatically
+// BuildLocations constructs the Globalping probe location filter.
 func BuildLocations(loc string) []Location {
 	code := NormalizeLocation(loc)
 	if code == "world" {
 		return nil
 	}
+	if _, ok := continentCodes[code]; ok {
+		return []Location{{Continent: code}}
+	}
 	return []Location{{Magic: code}}
 }
 
-func getAPIBase() string {
-	if api := strings.TrimSpace(os.Getenv("GLOBALPING_API")); api != "" {
-		return strings.TrimRight(api, "/")
+func validateAPIBase(raw string) (string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return defaultAPIBase, nil
 	}
-	return defaultAPIBase
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("GLOBALPING_API must be a plain https base URL without credentials, query, or fragment")
+	}
+	host := u.Hostname()
+	isLoopback := strings.EqualFold(host, "localhost")
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
+		isLoopback = true
+	}
+	if u.Scheme == "https" || (u.Scheme == "http" && isLoopback) {
+		return raw, nil
+	}
+	return "", errors.New("GLOBALPING_API must use https (http allowed only for loopback)")
 }
+
+func getAPIBase() (string, error) {
+	return validateAPIBase(os.Getenv("GLOBALPING_API"))
+}
+
+var errInvalidAPIBase = &GlobalpingError{StatusCode: http.StatusBadGateway, Code: "upstream_failure", Message: "Globalping API base URL is misconfigured"}
 
 func getGlobalpingToken() string {
 	return strings.TrimSpace(os.Getenv("GLOBALPING_TOKEN"))
@@ -95,7 +135,12 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 		return "", fmt.Errorf("marshal payload: %w", err)
 	}
 
-	url := getAPIBase() + "/measurements"
+	base, err := getAPIBase()
+	if err != nil {
+		log.Printf("[ERROR] %v", err)
+		return "", errInvalidAPIBase
+	}
+	url := base + "/measurements"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
@@ -104,10 +149,16 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 
 	resp, err := GetHTTPClient().Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", context.DeadlineExceeded
+		}
+		if !errors.Is(err, context.Canceled) {
+			log.Printf("[ERROR] Globalping SubmitMeasurement failed: %v", err)
+		}
 		return "", &GlobalpingError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "upstream_failure",
-			Message:    fmt.Sprintf("Globalping connection failed: %v", err),
+			Message:    "Globalping upstream connection failed",
 		}
 	}
 	defer resp.Body.Close()
@@ -135,20 +186,12 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 		return submitRes.ID, nil
 	}
 
-	if resp.StatusCode == http.StatusUnprocessableEntity {
-		msg := "Invalid target or measurement options"
-		var errObj struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(respBytes, &errObj); err == nil && errObj.Error.Message != "" {
-			msg = errObj.Error.Message
-		}
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
+		log.Printf("[WARN] Globalping rejected measurement (HTTP %d): %s", resp.StatusCode, SanitizeLogMessage(string(respBytes)))
 		return "", &GlobalpingError{
 			StatusCode: http.StatusBadRequest,
 			Code:       "bad_input",
-			Message:    msg,
+			Message:    "Invalid target or measurement options",
 		}
 	}
 
@@ -168,13 +211,20 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 }
 
 func PollMeasurement(ctx context.Context, mid string) ([]byte, error) {
-	url := fmt.Sprintf("%s/measurements/%s", getAPIBase(), mid)
+	base, err := getAPIBase()
+	if err != nil {
+		log.Printf("[ERROR] %v", err)
+		return nil, errInvalidAPIBase
+	}
+	url := fmt.Sprintf("%s/measurements/%s", base, url.PathEscape(mid))
 	client := GetHTTPClient()
 
 	deadline := time.Now().Add(pollTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 
 	pollCount := 0
 
@@ -217,11 +267,20 @@ func PollMeasurement(ctx context.Context, mid string) ([]byte, error) {
 			}
 		}
 
-		if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+			waitDur := getInterval(pollCount)
+			if resp.StatusCode == http.StatusTooManyRequests {
+				if ra, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && ra > 0 {
+					if ra > 5 {
+						ra = 5
+					}
+					waitDur = time.Duration(ra) * time.Second
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(getInterval(pollCount)):
+			case <-time.After(waitDur):
 				pollCount++
 				continue
 			}
@@ -256,18 +315,13 @@ func PollMeasurement(ctx context.Context, mid string) ([]byte, error) {
 		case "finished":
 			return respBytes, nil
 		case "failed", "offline", "error":
-			msg := fmt.Sprintf("Globalping measurement %s", statusObj.Status)
 			if len(statusObj.Results) > 0 && statusObj.Results[0].Result.RawOutput != "" {
-				raw := statusObj.Results[0].Result.RawOutput
-				if len(raw) > 150 {
-					raw = raw[:150]
-				}
-				msg = fmt.Sprintf("%s: %s", msg, raw)
+				log.Printf("[WARN] Globalping measurement %s: %s", statusObj.Status, SanitizeLogMessage(statusObj.Results[0].Result.RawOutput))
 			}
 			return nil, &GlobalpingError{
 				StatusCode: http.StatusBadGateway,
 				Code:       "upstream_failure",
-				Message:    msg,
+				Message:    fmt.Sprintf("Globalping measurement %s", statusObj.Status),
 			}
 		}
 
@@ -289,10 +343,112 @@ func getInterval(count int) time.Duration {
 	return defaultPollInterval
 }
 
+// TruncateUTF8 truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
+}
+
+// measurementSem bounds concurrent Globalping measurements. Non-blocking:
+// excess callers get an instant 429 instead of queueing goroutines and
+// burning upstream quota. Local tools do not pass through here.
+var measurementSem = make(chan struct{}, 6)
+
 func RunMeasurement(ctx context.Context, payload any) ([]byte, error) {
+	select {
+	case measurementSem <- struct{}{}:
+		defer func() { <-measurementSem }()
+	default:
+		return nil, &GlobalpingError{
+			StatusCode: http.StatusTooManyRequests,
+			Code:       "rate_limited",
+			Message:    "Too many probes already running; try again in a few seconds",
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, measurementTimeout)
+	defer cancel()
 	mid, err := SubmitMeasurement(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
 	return PollMeasurement(ctx, mid)
+}
+
+// Log redaction patterns. Upstream bodies/raw output are attacker-influenced
+// (target banners, echoed URLs); anything secret-shaped must not reach logs.
+var (
+	logBearerRe = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s"',;\])}]+`)
+	// Bare or JSON secret assignments: token=, "api_key": "...", secret: ...
+	// Short keywords (auth/otp/sig/code) match only as a whole name or a
+	// [-_]-delimited component, so author= stays readable (status_code=
+	// is redacted too: fail-closed beats one diagnostic field).
+	logSecretAssignRe = regexp.MustCompile(`(?i)("[^"]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|session|cookie|authorization|signature)[^"]*"|"[^"]*[-_](?:auth|otp|sig|code)"|"(?:auth|otp|sig|code)(?:[-_][^"]*)?"|\b[\w-]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|session|cookie|authorization|signature)[\w-]*|\b[\w-]*[-_](?:auth|otp|sig|code)\b|\b(?:auth|otp|sig|code)(?:[-_][\w-]*)?\b|\bkey)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',;&\])}]+)`)
+	// Path segment after a sensitive keyword: /reset/<token>, /api/key/<...>
+	logSecretPathRe = regexp.MustCompile(`(?i)(/(?:[a-z]+[-_])?(?:reset|verify|confirm|invite|token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|session|auth|otp|code|key|credential|signature|sig)(?:[-_][a-z]+)?/)[^/\s"'<>)\]}]+`)
+	// Long opaque path segment (reset/verify links, signed URLs): /p/<32+ chars>
+	logLongPathSegRe = regexp.MustCompile(`/[A-Za-z0-9_-]{24,}`)
+)
+
+// SanitizeLogMessage strips secrets before logging: control characters
+// (log injection), Authorization Bearer/Basic values, bare token=/key=/
+// secret= assignments (incl. auth/otp/sig/signature/code), secret path
+// segments, every query string/fragment,
+// and URL userinfo. Truncates. Upstream bodies/raw output must pass through
+// this before logging; never log them verbatim.
+func SanitizeLogMessage(msg string) string {
+	// Bound regex work on huge attacker-influenced bodies; output is
+	// truncated to 200 bytes below anyway.
+	msg = TruncateUTF8(msg, 4096)
+	msg = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, msg)
+	msg = logBearerRe.ReplaceAllString(msg, "$1 ***")
+	msg = logSecretAssignRe.ReplaceAllString(msg, "$1$2***")
+	msg = logSecretPathRe.ReplaceAllString(msg, "$1***")
+	msg = logLongPathSegRe.ReplaceAllString(msg, "/***")
+	for _, sep := range []byte{'?', '#'} {
+		for offset := 0; offset < len(msg); {
+			idx := strings.IndexByte(msg[offset:], sep)
+			if idx == -1 {
+				break
+			}
+			idx += offset
+			end := idx + 1
+			for end < len(msg) && !strings.ContainsRune(" \t\r\n\"')]", rune(msg[end])) {
+				end++
+			}
+			msg = msg[:idx+1] + "***" + msg[end:]
+			offset = idx + 4
+		}
+	}
+	for offset := 0; offset < len(msg); {
+		i := strings.Index(msg[offset:], "://")
+		if i == -1 {
+			break
+		}
+		i += offset
+		rest := msg[i+3:]
+		at := strings.Index(rest, "@")
+		slash := strings.Index(rest, "/")
+		space := strings.IndexAny(rest, " \t\r\n")
+		if at == -1 || (slash != -1 && slash < at) || (space != -1 && space < at) {
+			offset = i + 3
+			continue
+		}
+		msg = msg[:i+3] + "***" + msg[i+3+at:]
+		offset = i + 7
+	}
+	return TruncateUTF8(msg, 200)
 }
