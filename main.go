@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +37,9 @@ func checkHealth(port string) error {
 
 	client := &http.Client{
 		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+		},
 	}
 
 	url := fmt.Sprintf("http://127.0.0.1:%s/api/healthz", port)
@@ -69,12 +73,13 @@ func runHealthCheck() {
 func setupHandler(fsys fs.FS) (http.Handler, error) {
 	mux := http.NewServeMux()
 
+	authCfg := middleware.NewTokenAuthConfig()
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(healthzResponse{
 			Status:       "ok",
 			Version:      engine.Version,
-			AuthRequired: middleware.AuthRequired(),
+			AuthRequired: authCfg.Enabled,
 		})
 	}
 	mux.HandleFunc("GET /healthz", healthHandler)
@@ -113,8 +118,41 @@ func setupHandler(fsys fs.FS) (http.Handler, error) {
 	}
 
 	corsCfg := middleware.NewCORSConfig()
-	handler := middleware.CORS(corsCfg, middleware.SecurityHeaders(middleware.BodyLimit(1<<20)(middleware.TokenAuth(middleware.RateLimit(mux)))))
+	handler := middleware.CORS(corsCfg, middleware.SecurityHeaders(middleware.BodyLimit(64<<10)(middleware.TokenAuthWithConfig(authCfg)(middleware.RateLimit(mux)))))
 	return handler, nil
+}
+
+func parseShutdownTimeout(val string) time.Duration {
+	const defaultTimeout = 15 * time.Second
+	if val == "" {
+		return defaultTimeout
+	}
+	if d, err := time.ParseDuration(val); err == nil && d > 0 {
+		return d
+	}
+	return defaultTimeout
+}
+
+// validPort accepts digits only (no sign/space/leading +), range 1-65535.
+func validPort(port string) bool {
+	if port == "" {
+		return false
+	}
+	for _, c := range port {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	p, err := strconv.Atoi(port)
+	return err == nil && p >= 1 && p <= 65535
+}
+
+// warnIfAuthUnset makes an unauthenticated instance loud at startup:
+// auth is recommended, not forced, but nobody should run open by accident.
+func warnIfAuthUnset(authEnabled bool) {
+	if !authEnabled {
+		log.Println("[WARN] AUTH_TOKEN unset: anyone who can reach this instance can run probes. Set AUTH_TOKEN if exposed.")
+	}
 }
 
 func main() {
@@ -140,12 +178,23 @@ func main() {
 	if port == "" {
 		port = "7070"
 	}
+	if !validPort(port) {
+		log.Fatalf("PORT=%q invalid: must be an integer between 1 and 65535", port)
+	}
 	addr := ":" + port
+
+	trustedCount, trustedWildcard := middleware.TrustedProxiesSummary()
+	rpm, burst, rlEnabled := middleware.RateLimitSummary()
+	authEnabled := strings.TrimSpace(os.Getenv("AUTH_TOKEN")) != ""
+	log.Printf("Config: auth=%v policy=%s trusted_proxies=%d wildcard=%v trust_cf_header=%v rate_limit_enabled=%v rpm=%d burst=%d",
+		authEnabled, engine.GetTargetPolicy(), trustedCount, trustedWildcard,
+		os.Getenv("TRUST_CF_HEADER") == "1", rlEnabled, rpm, burst)
+	warnIfAuthUnset(authEnabled)
 
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second, // Triệt tiêu Slowloris attack ở socket layer
+		ReadHeaderTimeout: 5 * time.Second, // Mitigate Slowloris attacks
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -168,12 +217,7 @@ func main() {
 		}
 	case sig := <-shutdown:
 		log.Printf("Received signal %v, starting graceful shutdown...", sig)
-		shutdownTimeout := 15 * time.Second
-		if val := os.Getenv("SHUTDOWN_TIMEOUT"); val != "" {
-			if d, err := time.ParseDuration(val); err == nil {
-				shutdownTimeout = d
-			}
-		}
+		shutdownTimeout := parseShutdownTimeout(os.Getenv("SHUTDOWN_TIMEOUT"))
 		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 

@@ -3,90 +3,101 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 )
 
-func TestExtractClientIP_Defaults(t *testing.T) {
-	_ = os.Unsetenv("TRUSTED_PROXIES")
+func TestExtractClientIP_Defaults_FailClosed(t *testing.T) {
+	t.Setenv("TRUSTED_PROXIES", "")
+	t.Setenv("TRUST_CF_HEADER", "")
 
-	// IPv4 loopback
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
 	req.Header.Set("CF-Connecting-IP", "203.0.113.50")
-	if ip := ExtractClientIP(req); ip != "203.0.113.50" {
-		t.Fatalf("expected 203.0.113.50 from 127.0.0.1 peer, got %s", ip)
+	req.Header.Set("X-Forwarded-For", "203.0.113.55")
+	if ip := ExtractClientIP(req); ip != "127.0.0.1" {
+		t.Fatalf("expected fail-closed 127.0.0.1 when TRUSTED_PROXIES is empty, got %s", ip)
 	}
 
-	// IPv6 loopback
-	reqV6 := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqV6.RemoteAddr = "[::1]:54321"
-	reqV6.Header.Set("CF-Connecting-IP", "203.0.113.51")
-	if ip := ExtractClientIP(reqV6); ip != "203.0.113.51" {
-		t.Fatalf("expected 203.0.113.51 from ::1 peer, got %s", ip)
-	}
-
-	// Docker bridge subnet 172.17.0.1
 	reqDocker := httptest.NewRequest(http.MethodGet, "/", nil)
 	reqDocker.RemoteAddr = "172.17.0.1:54321"
 	reqDocker.Header.Set("CF-Connecting-IP", "203.0.113.52")
-	if ip := ExtractClientIP(reqDocker); ip != "203.0.113.52" {
-		t.Fatalf("expected 203.0.113.52 from 172.17.0.1 peer, got %s", ip)
-	}
-
-	// Untrusted public peer should NOT have headers trusted
-	reqUntrusted := httptest.NewRequest(http.MethodGet, "/", nil)
-	reqUntrusted.RemoteAddr = "198.51.100.1:54321"
-	reqUntrusted.Header.Set("CF-Connecting-IP", "203.0.113.53")
-	if ip := ExtractClientIP(reqUntrusted); ip != "198.51.100.1" {
-		t.Fatalf("expected untrusted peer 198.51.100.1, got %s", ip)
+	if ip := ExtractClientIP(reqDocker); ip != "172.17.0.1" {
+		t.Fatalf("expected fail-closed 172.17.0.1 when TRUSTED_PROXIES is empty, got %s", ip)
 	}
 }
 
 func TestExtractClientIP_Wildcard(t *testing.T) {
-	_ = os.Setenv("TRUSTED_PROXIES", "*")
-	defer os.Unsetenv("TRUSTED_PROXIES")
+	t.Setenv("TRUSTED_PROXIES", "*")
+	t.Setenv("TRUST_CF_HEADER", "1")
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "198.51.100.99:54321"
 	req.Header.Set("CF-Connecting-IP", "203.0.113.99")
 	if ip := ExtractClientIP(req); ip != "203.0.113.99" {
-		t.Fatalf("expected 203.0.113.99 with wildcard proxy, got %s", ip)
+		t.Fatalf("expected 203.0.113.99 with wildcard proxy and TRUST_CF_HEADER=1, got %s", ip)
 	}
 }
 
 func TestExtractClientIP_HeadersPrecedence(t *testing.T) {
-	_ = os.Unsetenv("TRUSTED_PROXIES")
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1,10.0.0.1")
+	t.Setenv("TRUST_CF_HEADER", "1")
 
-	// CF-Connecting-IP takes precedence over X-Forwarded-For
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
 	req.Header.Set("CF-Connecting-IP", "203.0.113.1")
 	req.Header.Set("X-Forwarded-For", "203.0.113.2, 10.0.0.1")
 	if ip := ExtractClientIP(req); ip != "203.0.113.1" {
-		t.Fatalf("expected CF-Connecting-IP to take precedence, got %s", ip)
+		t.Fatalf("expected CF-Connecting-IP to take precedence when TRUST_CF_HEADER=1, got %s", ip)
 	}
 
-	// X-Forwarded-For when CF-Connecting-IP is absent
-	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
-	req2.RemoteAddr = "127.0.0.1:54321"
-	req2.Header.Set("X-Forwarded-For", "203.0.113.2, 10.0.0.1")
-	if ip := ExtractClientIP(req2); ip != "203.0.113.2" {
-		t.Fatalf("expected first X-Forwarded-For IP 203.0.113.2, got %s", ip)
+	t.Setenv("TRUST_CF_HEADER", "0")
+	reqNoCF := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqNoCF.RemoteAddr = "127.0.0.1:54321"
+	reqNoCF.Header.Set("CF-Connecting-IP", "203.0.113.1")
+	reqNoCF.Header.Set("X-Forwarded-For", "203.0.113.2, 10.0.0.1")
+	if ip := ExtractClientIP(reqNoCF); ip != "203.0.113.2" {
+		t.Fatalf("expected CF-Connecting-IP ignored when TRUST_CF_HEADER=0, got %s", ip)
 	}
 
-	// RFC 7239 right-to-left spoofing test:
-	// Attacker prepends fake 1.1.1.1 ahead of legitimate client 198.51.100.77
-	req3 := httptest.NewRequest(http.MethodGet, "/", nil)
-	req3.RemoteAddr = "10.0.0.1:54321"
-	req3.Header.Set("X-Forwarded-For", "1.1.1.1, 198.51.100.77")
-	// Duplicate CF-Connecting-IP should not be trusted and fall back to XFF
-	req4 := httptest.NewRequest(http.MethodGet, "/", nil)
-	req4.RemoteAddr = "10.0.0.1:54321"
-	req4.Header.Add("CF-Connecting-IP", "1.2.3.4")
-	req4.Header.Add("CF-Connecting-IP", "5.6.7.8")
-	req4.Header.Set("X-Forwarded-For", "198.51.100.88")
-	if ip := ExtractClientIP(req4); ip != "198.51.100.88" {
-		t.Fatalf("expected fallback to 198.51.100.88 on duplicate CF-Connecting-IP, got %s", ip)
+	reqMultiXFF := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqMultiXFF.RemoteAddr = "10.0.0.1:54321"
+	reqMultiXFF.Header.Add("X-Forwarded-For", "1.1.1.1")
+	reqMultiXFF.Header.Add("X-Forwarded-For", "198.51.100.77")
+	if ip := ExtractClientIP(reqMultiXFF); ip != "198.51.100.77" {
+		t.Fatalf("expected rightmost untrusted IP 198.51.100.77 across multi-header XFF, got %s", ip)
+	}
+
+	reqAllTrusted := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqAllTrusted.RemoteAddr = "10.0.0.1:54321"
+	reqAllTrusted.Header.Set("X-Forwarded-For", "127.0.0.1, 10.0.0.1")
+	if ip := ExtractClientIP(reqAllTrusted); ip != "10.0.0.1" {
+		t.Fatalf("expected fallback to peer 10.0.0.1 (never parts[0] 127.0.0.1), got %s", ip)
+	}
+
+	// Malformed rightmost/middle XFF entry must fail-closed to remoteHost
+	reqBadXFF := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqBadXFF.RemoteAddr = "10.0.0.1:54321"
+	reqBadXFF.Header.Set("X-Forwarded-For", "203.0.113.9, garbage, 10.0.0.1")
+	if ip := ExtractClientIP(reqBadXFF); ip != "10.0.0.1" {
+		t.Fatalf("expected fail-closed 10.0.0.1 on malformed XFF entry, got %s", ip)
+	}
+
+	// Duplicate X-Real-IP headers must be ignored
+	reqMultiXRI := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqMultiXRI.RemoteAddr = "10.0.0.1:54321"
+	reqMultiXRI.Header.Add("X-Real-IP", "203.0.113.10")
+	reqMultiXRI.Header.Add("X-Real-IP", "203.0.113.11")
+	if ip := ExtractClientIP(reqMultiXRI); ip != "10.0.0.1" {
+		t.Fatalf("expected duplicate X-Real-IP headers to be ignored, got %s", ip)
+	}
+
+	// Wildcard TRUSTED_PROXIES=* must preserve rightmost XFF client IP and never fall through to spoofed X-Real-IP
+	t.Setenv("TRUSTED_PROXIES", "*")
+	reqWildcard := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqWildcard.RemoteAddr = "10.0.0.1:54321"
+	reqWildcard.Header.Set("X-Forwarded-For", "203.0.113.10, 198.51.100.7")
+	reqWildcard.Header.Set("X-Real-IP", "192.0.2.99")
+	if ip := ExtractClientIP(reqWildcard); ip != "198.51.100.7" {
+		t.Fatalf("expected rightmost XFF 198.51.100.7 under TRUSTED_PROXIES=*, got %s", ip)
 	}
 }

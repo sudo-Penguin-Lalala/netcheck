@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sudo-Penguin-Lalala/netcheck/internal/engine"
+	"github.com/sudo-Penguin-Lalala/netcheck/internal/middleware"
 )
 
 func getTestHandler(t *testing.T) http.Handler {
@@ -32,7 +34,6 @@ func getTestHandler(t *testing.T) http.Handler {
 func TestEndToEnd_StaticAssetsAndSecurityHeaders(t *testing.T) {
 	handler := getTestHandler(t)
 
-	// 1. Root index.html
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -50,7 +51,6 @@ func TestEndToEnd_StaticAssetsAndSecurityHeaders(t *testing.T) {
 		t.Errorf("Expected X-Frame-Options: DENY, got %q", rec.Header().Get("X-Frame-Options"))
 	}
 
-	// 2. CSS Asset with caching headers
 	reqCSS := httptest.NewRequest(http.MethodGet, "/style.css", nil)
 	recCSS := httptest.NewRecorder()
 	handler.ServeHTTP(recCSS, reqCSS)
@@ -62,7 +62,6 @@ func TestEndToEnd_StaticAssetsAndSecurityHeaders(t *testing.T) {
 		t.Errorf("Expected public caching header on CSS, got %q", recCSS.Header().Get("Cache-Control"))
 	}
 
-	// 3. Directory listing protection: trailing slash returns 404
 	reqDirSlash := httptest.NewRequest(http.MethodGet, "/src/", nil)
 	recDirSlash := httptest.NewRecorder()
 	handler.ServeHTTP(recDirSlash, reqDirSlash)
@@ -70,12 +69,36 @@ func TestEndToEnd_StaticAssetsAndSecurityHeaders(t *testing.T) {
 		t.Errorf("GET /src/ expected 404, got %d", recDirSlash.Code)
 	}
 
-	// 4. Directory existence leak protection: extensionless directory returns 404, not 301
 	reqDirNoSlash := httptest.NewRequest(http.MethodGet, "/src", nil)
 	recDirNoSlash := httptest.NewRecorder()
 	handler.ServeHTTP(recDirNoSlash, reqDirNoSlash)
 	if recDirNoSlash.Code != http.StatusNotFound {
 		t.Errorf("GET /src expected 404, got %d", recDirNoSlash.Code)
+	}
+}
+
+func TestEndToEnd_PathTraversalDefense(t *testing.T) {
+	handler := getTestHandler(t)
+
+	traversalPayloads := []string{
+		"/%2e%2e%2fetc/passwd",
+		"/../../etc/passwd",
+		"/api/../.env",
+		"/../internal/engine/ssrf.go",
+		"/%2e%2e/%2e%2e/etc/shadow",
+		"/..%2f..%2f..%2fetc%2fpasswd",
+	}
+
+	for _, path := range traversalPayloads {
+		t.Run("Traversal_"+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code == http.StatusOK {
+				t.Fatalf("expected non-200 status for traversal path %q, got 200: %s", path, rec.Body.String())
+			}
+		})
 	}
 }
 
@@ -86,7 +109,6 @@ func TestEndToEnd_HealthCheck_BypassesAuthAndRateLimit(t *testing.T) {
 
 	handler := getTestHandler(t)
 
-	// Make 5 rapid calls to /api/healthz with NO auth token
 	for i := 0; i < 5; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
 		rec := httptest.NewRecorder()
@@ -112,7 +134,6 @@ func TestEndToEnd_AuthProtectionPipeline(t *testing.T) {
 
 	handler := getTestHandler(t)
 
-	// 1. Unauthenticated request to protected endpoint -> 401
 	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/headers", nil)
 	recUnauth := httptest.NewRecorder()
 	handler.ServeHTTP(recUnauth, reqUnauth)
@@ -121,7 +142,6 @@ func TestEndToEnd_AuthProtectionPipeline(t *testing.T) {
 		t.Fatalf("Expected 401 Unauthorized without token, got %d", recUnauth.Code)
 	}
 
-	// 2. Invalid token -> 401
 	reqBad := httptest.NewRequest(http.MethodGet, "/api/headers", nil)
 	reqBad.Header.Set("Authorization", "Bearer wrong-token")
 	recBad := httptest.NewRecorder()
@@ -131,7 +151,6 @@ func TestEndToEnd_AuthProtectionPipeline(t *testing.T) {
 		t.Fatalf("Expected 401 with wrong token, got %d", recBad.Code)
 	}
 
-	// 3. Valid token in Authorization header -> 200
 	reqAuth := httptest.NewRequest(http.MethodGet, "/api/headers", nil)
 	reqAuth.Header.Set("Authorization", "Bearer "+secret)
 	recAuth := httptest.NewRecorder()
@@ -145,7 +164,6 @@ func TestEndToEnd_AuthProtectionPipeline(t *testing.T) {
 func TestEndToEnd_BodyLimitEnforcement(t *testing.T) {
 	handler := getTestHandler(t)
 
-	// Send oversized valid JSON payload (>1MB) to POST /api/ping
 	oversizedBody := []byte(`{"host":"` + strings.Repeat("a", (1<<20)+1024) + `"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/ping", bytes.NewReader(oversizedBody))
 	req.Header.Set("Content-Type", "application/json")
@@ -165,6 +183,7 @@ func TestEndToEnd_BodyLimitEnforcement(t *testing.T) {
 }
 
 func TestEndToEnd_RateLimitEnforcement(t *testing.T) {
+	middleware.ResetRateLimitersForTest()
 	t.Setenv("RATE_LIMIT_BURST", "2")
 	t.Setenv("RATE_LIMIT_RPM", "10")
 
@@ -172,7 +191,6 @@ func TestEndToEnd_RateLimitEnforcement(t *testing.T) {
 
 	clientIP := "198.51.100.77:4321"
 
-	// 2 requests should pass
 	for i := 0; i < 2; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/api/headers", nil)
 		req.RemoteAddr = clientIP
@@ -184,7 +202,6 @@ func TestEndToEnd_RateLimitEnforcement(t *testing.T) {
 		}
 	}
 
-	// 3rd request exceeds burst capacity -> 429
 	reqOver := httptest.NewRequest(http.MethodGet, "/api/headers", nil)
 	reqOver.RemoteAddr = clientIP
 	recOver := httptest.NewRecorder()
@@ -206,12 +223,10 @@ func TestCheckHealth_CLI(t *testing.T) {
 	parts := strings.Split(server.Listener.Addr().String(), ":")
 	port := parts[len(parts)-1]
 
-	// 1. Success on active server
 	if err := checkHealth(port); err != nil {
 		t.Fatalf("checkHealth expected success, got error: %v", err)
 	}
 
-	// 2. Failure on non-existent port
 	if err := checkHealth("59999"); err == nil {
 		t.Errorf("checkHealth on inactive port expected failure, got nil")
 	}
@@ -243,7 +258,6 @@ func TestGracefulShutdown_DrainInFlight(t *testing.T) {
 		_ = server.Serve(listener)
 	}()
 
-	// Start slow in-flight request
 	reqDone := make(chan int, 1)
 	go func() {
 		resp, err := http.Get("http://" + listener.Addr().String() + "/slow")
@@ -255,10 +269,8 @@ func TestGracefulShutdown_DrainInFlight(t *testing.T) {
 		reqDone <- resp.StatusCode
 	}()
 
-	// Wait until handler is actively processing
 	<-inFlightStarted
 
-	// Trigger graceful shutdown
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer shutdownCancel()
 
@@ -266,7 +278,6 @@ func TestGracefulShutdown_DrainInFlight(t *testing.T) {
 		t.Fatalf("Server.Shutdown failed: %v", err)
 	}
 
-	// Verify in-flight request completed successfully
 	select {
 	case code := <-reqDone:
 		if code != http.StatusOK {
@@ -277,4 +288,81 @@ func TestGracefulShutdown_DrainInFlight(t *testing.T) {
 	}
 
 	<-inFlightDone
+}
+
+func TestParseShutdownTimeout(t *testing.T) {
+	tests := []struct {
+		input string
+		want  time.Duration
+	}{
+		{"", 15 * time.Second},
+		{"0s", 15 * time.Second},
+		{"-5s", 15 * time.Second},
+		{"not-a-duration", 15 * time.Second},
+		{"30s", 30 * time.Second},
+		{"500ms", 500 * time.Millisecond},
+	}
+	for _, tc := range tests {
+		if got := parseShutdownTimeout(tc.input); got != tc.want {
+			t.Errorf("parseShutdownTimeout(%q) = %v, want %v", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestEndToEnd_EscapedPathAuthAndCacheBypassBlocked(t *testing.T) {
+	t.Setenv("AUTH_TOKEN", "test-secret-token")
+	handler := getTestHandler(t)
+
+	for _, target := range []string{
+		"/api/ip-lookup/..%2f..%2fx.js?ip=8.8.8.8",
+		"/%61pi/ip-lookup?ip=8.8.8.8",
+	} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.RemoteAddr = "198.51.100.55:12345"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: expected 401 Unauthorized, got %d", target, rec.Code)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store, no-cache, must-revalidate" {
+			t.Fatalf("%s: expected no-store Cache-Control, got %q", target, got)
+		}
+	}
+}
+
+func TestValidPortDigitsOnly(t *testing.T) {
+	for _, ok := range []string{"1", "7070", "65535"} {
+		if !validPort(ok) {
+			t.Fatalf("validPort(%q) = false", ok)
+		}
+	}
+	for _, bad := range []string{"", "0", "65536", "+7070", " 7070", "7070 ", "-1", "70a70"} {
+		if validPort(bad) {
+			t.Fatalf("validPort(%q) = true", bad)
+		}
+	}
+}
+
+func TestWarnIfAuthUnset(t *testing.T) {
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+
+	for _, token := range []string{"", "   "} {
+		buf.Reset()
+		t.Setenv("AUTH_TOKEN", token)
+		warnIfAuthUnset(strings.TrimSpace(token) != "")
+		want := "[WARN] AUTH_TOKEN unset: anyone who can reach this instance can run probes. Set AUTH_TOKEN if exposed."
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("token %q: log=%q, want %q", token, buf.String(), want)
+		}
+	}
+
+	buf.Reset()
+	warnIfAuthUnset(true)
+	if buf.Len() != 0 {
+		t.Fatalf("auth enabled warned: %s", buf.String())
+	}
 }

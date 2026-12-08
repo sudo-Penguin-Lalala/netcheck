@@ -3,191 +3,134 @@ package middleware
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"golang.org/x/time/rate"
 )
 
-const maxRateLimitClients = 10000
-
-type clientLimiter struct {
-	limiter  *rate.Limiter
-	lastSeen atomic.Int64
-	mu       sync.Mutex
-	interval time.Duration
-	burst    int
-}
-
-type limiterStore struct {
-	mu      sync.RWMutex
-	clients map[string]*clientLimiter
-	maxCap  int
+type rateLimitConfig struct {
+	rpm     int
+	burst   int
+	enabled bool
 }
 
 var (
-	globalLimiterStore = &limiterStore{
-		clients: make(map[string]*clientLimiter),
-		maxCap:  maxRateLimitClients,
-	}
-	cleanupOnce sync.Once
+	clientLimiters         = expirable.NewLRU[string, *rate.Limiter](10000, nil, 10*time.Minute)
+	limiterMu              sync.Mutex
+	currentRateLimitConfig atomic.Pointer[rateLimitConfig]
 )
 
 func init() {
-	startRateLimitCleanup()
+	ReloadRateLimitConfig()
 }
 
-func startRateLimitCleanup() {
-	cleanupOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(2 * time.Minute)
-			for range ticker.C {
-				globalLimiterStore.cleanup(600)
-			}
-		}()
-	})
-}
-
-func (s *limiterStore) cleanup(maxAgeSec int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now().Unix()
-	for ip, cl := range s.clients {
-		if now-cl.lastSeen.Load() > maxAgeSec {
-			delete(s.clients, ip)
-		}
-	}
-}
-
-func (s *limiterStore) getOrCreate(ip string, interval time.Duration, burst int, now int64) *clientLimiter {
-	s.mu.RLock()
-	cl, exists := s.clients[ip]
-	s.mu.RUnlock()
-
-	if exists {
-		cl.mu.Lock()
-		if cl.interval != interval {
-			cl.limiter.SetLimit(rate.Every(interval))
-			cl.interval = interval
-		}
-		if cl.burst != burst {
-			cl.limiter.SetBurst(burst)
-			cl.burst = burst
-		}
-		cl.mu.Unlock()
-		return cl
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Double-check after acquiring write lock
-	if cl, exists := s.clients[ip]; exists {
-		cl.mu.Lock()
-		if cl.interval != interval {
-			cl.limiter.SetLimit(rate.Every(interval))
-			cl.interval = interval
-		}
-		if cl.burst != burst {
-			cl.limiter.SetBurst(burst)
-			cl.burst = burst
-		}
-		cl.mu.Unlock()
-		return cl
-	}
-
-	// If capacity reached, aggressively evict entries older than 3 minutes
-	if len(s.clients) >= s.maxCap {
-		for k, v := range s.clients {
-			if now-v.lastSeen.Load() > 180 {
-				delete(s.clients, k)
-			}
-		}
-		// If still full, prune oldest lastSeen clients down to 80% capacity to prevent memory exhaustion
-		if len(s.clients) >= s.maxCap {
-			type clientEntry struct {
-				ip       string
-				lastSeen int64
-			}
-			entries := make([]clientEntry, 0, len(s.clients))
-			for k, v := range s.clients {
-				entries = append(entries, clientEntry{ip: k, lastSeen: v.lastSeen.Load()})
-			}
-			sort.Slice(entries, func(i, j int) bool {
-				return entries[i].lastSeen < entries[j].lastSeen
-			})
-			targetLen := s.maxCap * 4 / 5
-			toDelete := len(s.clients) - targetLen
-			for i := 0; i < toDelete && i < len(entries); i++ {
-				delete(s.clients, entries[i].ip)
-			}
-		}
-	}
-
-	cl = &clientLimiter{
-		limiter:  rate.NewLimiter(rate.Every(interval), burst),
-		interval: interval,
-		burst:    burst,
-	}
-	cl.lastSeen.Store(now)
-	s.clients[ip] = cl
-	return cl
-}
-
-func getRateLimitConfig() (rpm int, burst int, enabled bool) {
+// ReloadRateLimitConfig reads RATE_LIMIT_RPM and RATE_LIMIT_BURST environment variables
+// and updates the cached package configuration.
+func ReloadRateLimitConfig() {
 	rpmStr := strings.TrimSpace(os.Getenv("RATE_LIMIT_RPM"))
 	burstStr := strings.TrimSpace(os.Getenv("RATE_LIMIT_BURST"))
 
 	// Default: 60 req/min (1 req/sec), burst of 20
-	rpm = 60
-	burst = 20
-	enabled = true
+	rpm := 60
+	burst := 20
+	enabled := true
 
 	if rpmStr == "0" || strings.EqualFold(rpmStr, "off") || strings.EqualFold(rpmStr, "false") ||
 		strings.EqualFold(rpmStr, "none") || strings.EqualFold(rpmStr, "disabled") || rpmStr == "-1" {
-		return 0, 0, false
+		currentRateLimitConfig.Store(&rateLimitConfig{rpm: 0, burst: 0, enabled: false})
+		return
 	}
 
-	if v, err := strconv.Atoi(rpmStr); err == nil && v > 0 {
-		rpm = v
+	if rpmStr != "" {
+		if v, err := strconv.Atoi(rpmStr); err == nil && v > 0 {
+			rpm = v
+			if rpm > 600000 {
+				log.Printf("[WARN] RATE_LIMIT_RPM=%d clamped to 600000", rpm)
+				rpm = 600000
+			}
+		} else {
+			log.Printf("[WARN] RATE_LIMIT_RPM=%q invalid, using default %d", rpmStr, rpm)
+		}
 	}
-	if v, err := strconv.Atoi(burstStr); err == nil && v > 0 {
-		burst = v
+	if burstStr != "" {
+		if v, err := strconv.Atoi(burstStr); err == nil && v > 0 {
+			burst = v
+			if burst > 10000 {
+				log.Printf("[WARN] RATE_LIMIT_BURST=%d clamped to 10000", burst)
+				burst = 10000
+			}
+		} else {
+			log.Printf("[WARN] RATE_LIMIT_BURST=%q invalid, using default %d", burstStr, burst)
+		}
 	}
-	return rpm, burst, true
+	currentRateLimitConfig.Store(&rateLimitConfig{rpm: rpm, burst: burst, enabled: enabled})
+}
+
+func ResetRateLimitersForTest() {
+	limiterMu.Lock()
+	defer limiterMu.Unlock()
+	clientLimiters.Purge()
+	ReloadRateLimitConfig()
+}
+
+func getOrCreateClientLimiter(ip string, interval time.Duration, burst int) *rate.Limiter {
+	limiterMu.Lock()
+	defer limiterMu.Unlock()
+
+	lim, ok := clientLimiters.Get(ip)
+	if ok {
+		if lim.Limit() != rate.Every(interval) {
+			lim.SetLimit(rate.Every(interval))
+		}
+		if lim.Burst() != burst {
+			lim.SetBurst(burst)
+		}
+		return lim
+	}
+
+	lim = rate.NewLimiter(rate.Every(interval), burst)
+	clientLimiters.Add(ip, lim)
+	return lim
+}
+
+func getRateLimitConfig() (rpm int, burst int, enabled bool) {
+	cfg := currentRateLimitConfig.Load()
+	if cfg == nil {
+		ReloadRateLimitConfig()
+		cfg = currentRateLimitConfig.Load()
+	}
+	return cfg.rpm, cfg.burst, cfg.enabled
 }
 
 // RateLimit enforces token-bucket rate limiting per client IP on /api/* endpoints.
-// Configured via RATE_LIMIT_RPM (default: 60) and RATE_LIMIT_BURST (default: 20).
-// Set RATE_LIMIT_RPM=0 to disable rate limiting completely (unlimited).
-// Uses a bounded limiter store capped at 10,000 entries to prevent memory exhaustion DoS attacks.
 func RateLimit(next http.Handler) http.Handler {
+	ReloadRateLimitConfig()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/api/healthz" || !strings.HasPrefix(r.URL.Path, "/api/") {
+		cleanPath := canonicalRequestPath(r)
+		if cleanPath == "/healthz" || cleanPath == "/api/healthz" || !strings.HasPrefix(cleanPath, "/api/") {
 			next.ServeHTTP(w, r)
 			return
 		}
 
 		rpm, burst, enabled := getRateLimitConfig()
-		if !enabled {
+		if !enabled || rpm <= 0 {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		ip := ExtractClientIP(r)
-		now := time.Now().Unix()
+		ip := bucketKeyForIP(ExtractClientIP(r))
 		interval := time.Minute / time.Duration(rpm)
+		lim := getOrCreateClientLimiter(ip, interval, burst)
 
-		cl := globalLimiterStore.getOrCreate(ip, interval, burst, now)
-		cl.lastSeen.Store(now)
-
-		if !cl.limiter.Allow() {
+		if !lim.Allow() {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -201,3 +144,6 @@ func RateLimit(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// RateLimitSummary reports effective config for the startup summary.
+func RateLimitSummary() (int, int, bool) { return getRateLimitConfig() }

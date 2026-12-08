@@ -19,9 +19,9 @@ func TestSecurityHeaders(t *testing.T) {
 	handler := SecurityHeaders(dummy)
 
 	tests := []struct {
-		path               string
-		expectedCacheCtrl  string
-		checkCSP           bool
+		path              string
+		expectedCacheCtrl string
+		checkCSP          bool
 	}{
 		{
 			path:              "/api/ping",
@@ -89,7 +89,7 @@ func TestSecurityHeaders(t *testing.T) {
 }
 
 func TestBodyLimit_UnderLimit(t *testing.T) {
-	const limit = 1024 // 1 KB
+	const limit = 1024
 	dummy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -102,7 +102,7 @@ func TestBodyLimit_UnderLimit(t *testing.T) {
 
 	handler := BodyLimit(limit)(dummy)
 
-	payload := []byte(strings.Repeat("A", 500)) // 500 bytes < 1024
+	payload := []byte(strings.Repeat("A", 500))
 	req := httptest.NewRequest(http.MethodPost, "/api/test", bytes.NewReader(payload))
 	rec := httptest.NewRecorder()
 
@@ -117,7 +117,7 @@ func TestBodyLimit_UnderLimit(t *testing.T) {
 }
 
 func TestBodyLimit_ExceedsLimit(t *testing.T) {
-	const limit = 1024 // 1 KB
+	const limit = 1024
 	dummy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -134,7 +134,7 @@ func TestBodyLimit_ExceedsLimit(t *testing.T) {
 
 	handler := BodyLimit(limit)(dummy)
 
-	payload := []byte(strings.Repeat("A", 2048)) // 2 KB > 1024
+	payload := []byte(strings.Repeat("A", 2048))
 	req := httptest.NewRequest(http.MethodPost, "/api/test", bytes.NewReader(payload))
 	rec := httptest.NewRecorder()
 
@@ -181,7 +181,6 @@ func TestCORS_AllowAll(t *testing.T) {
 
 	handler := CORS(cfg, dummy)
 
-	// Regular request with Origin
 	req := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
 	req.Header.Set("Origin", "https://random-site.com")
 	rec := httptest.NewRecorder()
@@ -191,7 +190,6 @@ func TestCORS_AllowAll(t *testing.T) {
 		t.Errorf("Expected '*', got %q", rec.Header().Get("Access-Control-Allow-Origin"))
 	}
 
-	// Preflight OPTIONS request
 	optReq := httptest.NewRequest(http.MethodOptions, "/api/ping", nil)
 	optReq.Header.Set("Origin", "https://random-site.com")
 	optRec := httptest.NewRecorder()
@@ -224,7 +222,6 @@ func TestCORS_WhitelistedOrigins(t *testing.T) {
 
 	handler := CORS(cfg, dummy)
 
-	// 1. Whitelisted origin
 	req1 := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
 	req1.Header.Set("Origin", "https://app.example.com")
 	rec1 := httptest.NewRecorder()
@@ -240,7 +237,6 @@ func TestCORS_WhitelistedOrigins(t *testing.T) {
 		t.Errorf("Expected Vary: Origin")
 	}
 
-	// 2. Whitelisted origin with port
 	req2 := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
 	req2.Header.Set("Origin", "https://test.io:8443")
 	rec2 := httptest.NewRecorder()
@@ -250,7 +246,6 @@ func TestCORS_WhitelistedOrigins(t *testing.T) {
 		t.Errorf("Expected allow-origin for origin with port, got %q", rec2.Header().Get("Access-Control-Allow-Origin"))
 	}
 
-	// 3. Untrusted origin
 	req3 := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
 	req3.Header.Set("Origin", "https://evil.attacker.com")
 	rec3 := httptest.NewRecorder()
@@ -260,7 +255,6 @@ func TestCORS_WhitelistedOrigins(t *testing.T) {
 		t.Errorf("Expected NO allow-origin for untrusted origin, got %q", rec3.Header().Get("Access-Control-Allow-Origin"))
 	}
 
-	// 4. Preflight for whitelisted origin
 	optReq := httptest.NewRequest(http.MethodOptions, "/api/ping", nil)
 	optReq.Header.Set("Origin", "https://app.example.com")
 	optRec := httptest.NewRecorder()
@@ -270,7 +264,6 @@ func TestCORS_WhitelistedOrigins(t *testing.T) {
 		t.Errorf("Expected 204 for allowed preflight, got %d", optRec.Code)
 	}
 
-	// 5. Preflight for disallowed origin -> passes through to dummy handler (200), no CORS headers
 	optReqBad := httptest.NewRequest(http.MethodOptions, "/api/ping", nil)
 	optReqBad.Header.Set("Origin", "https://evil.com")
 	optRecBad := httptest.NewRecorder()
@@ -291,7 +284,6 @@ func TestTokenAuth(t *testing.T) {
 
 	handler := TokenAuth(dummy)
 
-	// 1. Missing header -> 401
 	req1 := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 	rec1 := httptest.NewRecorder()
 	handler.ServeHTTP(rec1, req1)
@@ -299,7 +291,6 @@ func TestTokenAuth(t *testing.T) {
 		t.Errorf("Expected 401 for missing header, got %d", rec1.Code)
 	}
 
-	// 2. Wrong token -> 401
 	req2 := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 	req2.Header.Set("Authorization", "Bearer wrong-token")
 	rec2 := httptest.NewRecorder()
@@ -308,7 +299,6 @@ func TestTokenAuth(t *testing.T) {
 		t.Errorf("Expected 401 for wrong token, got %d", rec2.Code)
 	}
 
-	// 3. Valid token with "Bearer " -> 200
 	req3 := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 	req3.Header.Set("Authorization", "Bearer super-secret-production-token-12345")
 	rec3 := httptest.NewRecorder()
@@ -317,7 +307,6 @@ func TestTokenAuth(t *testing.T) {
 		t.Errorf("Expected 200 for valid token, got %d", rec3.Code)
 	}
 
-	// 4. Valid token with lowercase "bearer " (RFC 7235 case insensitive) -> 200
 	req4 := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 	req4.Header.Set("Authorization", "bearer super-secret-production-token-12345")
 	rec4 := httptest.NewRecorder()
@@ -326,11 +315,140 @@ func TestTokenAuth(t *testing.T) {
 		t.Errorf("Expected 200 for lowercase bearer token, got %d", rec4.Code)
 	}
 
-	// 5. Bypass for /api/healthz without token -> 200
 	req5 := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
 	rec5 := httptest.NewRecorder()
 	handler.ServeHTTP(rec5, req5)
 	if rec5.Code != http.StatusOK {
 		t.Errorf("Expected 200 for healthz bypass, got %d", rec5.Code)
+	}
+}
+
+func TestTokenAuth_JailBlocksAttemptsUntilWindowDecays(t *testing.T) {
+	t.Setenv("AUTH_TOKEN", "valid-admin-secret-token")
+
+	dummy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	handler := TokenAuth(dummy)
+
+	// Below the strike threshold, a valid bearer token still succeeds.
+	partialIP := "198.51.100.49:54321"
+	for i := 0; i < 14; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
+		req.RemoteAddr = partialIP
+		req.Header.Set("Authorization", "Bearer invalid-attempt")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("Strike %d: expected 401, got %d", i+1, rec.Code)
+		}
+	}
+	reqValidBeforeJail := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
+	reqValidBeforeJail.RemoteAddr = partialIP
+	reqValidBeforeJail.Header.Set("Authorization", "Bearer valid-admin-secret-token")
+	recValidBeforeJail := httptest.NewRecorder()
+	handler.ServeHTTP(recValidBeforeJail, reqValidBeforeJail)
+	if recValidBeforeJail.Code != http.StatusOK {
+		t.Fatalf("Expected 200 below jail threshold, got %d: %s", recValidBeforeJail.Code, recValidBeforeJail.Body.String())
+	}
+
+	// Exhaust 15 strikes on a fresh IP to jail it.
+	attackerIP := "198.51.100.50:54321"
+	for i := 0; i < 15; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
+		req.RemoteAddr = attackerIP
+		req.Header.Set("Authorization", "Bearer invalid-attempt")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("Strike %d: expected 401, got %d", i+1, rec.Code)
+		}
+	}
+
+	// 16th invalid request MUST be jailed (HTTP 429).
+	reqJailed := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
+	reqJailed.RemoteAddr = attackerIP
+	reqJailed.Header.Set("Authorization", "Bearer invalid-attempt")
+	recJailed := httptest.NewRecorder()
+	handler.ServeHTTP(recJailed, reqJailed)
+	if recJailed.Code != http.StatusTooManyRequests {
+		t.Fatalf("Expected 429 for jailed client on 16th attempt, got %d", recJailed.Code)
+	}
+	if recJailed.Header().Get("Retry-After") != "60" {
+		t.Errorf("Expected Retry-After: 60, got %q", recJailed.Header().Get("Retry-After"))
+	}
+
+	// Once jailed, even a valid token from the jailed IP MUST be blocked (429)
+	// until the sliding window decays, preventing brute-force guessing via 200 vs 429.
+	reqGuess := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
+	reqGuess.RemoteAddr = attackerIP
+	reqGuess.Header.Set("Authorization", "Bearer valid-admin-secret-token")
+	recGuess := httptest.NewRecorder()
+	handler.ServeHTTP(recGuess, reqGuess)
+	if recGuess.Code != http.StatusTooManyRequests {
+		t.Fatalf("Expected 429 for jailed IP even with valid token, got %d: %s", recGuess.Code, recGuess.Body.String())
+	}
+}
+
+func TestTokenAuth_MissingHeaderIncursStrikeAndJails(t *testing.T) {
+	t.Setenv("AUTH_TOKEN", "valid-admin-secret-token")
+
+	dummy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	handler := TokenAuth(dummy)
+	clientIP := "198.51.100.77:12345"
+
+	// 15 missing header requests
+	for i := 0; i < 15; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
+		req.RemoteAddr = clientIP
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("Attempt %d: expected 401, got %d", i+1, rec.Code)
+		}
+	}
+
+	// 16th request must be jailed
+	req16 := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
+	req16.RemoteAddr = clientIP
+	rec16 := httptest.NewRecorder()
+	handler.ServeHTTP(rec16, req16)
+	if rec16.Code != http.StatusTooManyRequests {
+		t.Fatalf("Expected 429 for missing header flood on 16th request, got %d", rec16.Code)
+	}
+}
+
+func TestTokenAuth_Maphash16384Buckets(t *testing.T) {
+	if authStrikeBuckets != 16384 {
+		t.Fatalf("Expected authStrikeBuckets == 16384, got %d", authStrikeBuckets)
+	}
+	cfg := NewTokenAuthConfig()
+	slot1 := cfg.slot("1.1.1.1")
+	slot2 := cfg.slot("2.2.2.2")
+	if slot1 >= 16384 || slot2 >= 16384 {
+		t.Errorf("Slot out of range: %d, %d", slot1, slot2)
+	}
+}
+
+func TestAuthConfigEnabled(t *testing.T) {
+	t.Setenv("AUTH_TOKEN", "")
+	if NewTokenAuthConfig().Enabled {
+		t.Fatal("expected Enabled false when AUTH_TOKEN is empty")
+	}
+
+	t.Setenv("AUTH_TOKEN", "   ")
+	if NewTokenAuthConfig().Enabled {
+		t.Fatal("expected Enabled false when AUTH_TOKEN is whitespace")
+	}
+
+	t.Setenv("AUTH_TOKEN", "secret1234567890")
+	if !NewTokenAuthConfig().Enabled {
+		t.Fatal("expected Enabled true when AUTH_TOKEN is non-empty")
 	}
 }

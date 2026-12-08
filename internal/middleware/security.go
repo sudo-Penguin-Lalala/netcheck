@@ -3,7 +3,9 @@ package middleware
 import (
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 )
@@ -22,7 +24,26 @@ const (
 	PermissionsPolicy = "geolocation=(), microphone=(), camera=(), payment=(), usb=()"
 )
 
-var originRegex = regexp.MustCompile(`^https?://[a-zA-Z0-9.-]+(:[0-9]+)?$`)
+var originRegex = regexp.MustCompile(`^https?://(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:[0-9]+)?$`)
+
+func canonicalRequestPath(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return "/"
+	}
+	if r.URL.RawPath == "" {
+		if r.URL.Path == "" || r.URL.Path[0] != '/' {
+			return path.Clean("/" + r.URL.Path)
+		}
+		return path.Clean(r.URL.Path)
+	}
+	parts := strings.Split(r.URL.EscapedPath(), "/")
+	for i, seg := range parts {
+		if u, err := url.PathUnescape(seg); err == nil {
+			parts[i] = strings.ReplaceAll(u, "/", "%2F")
+		}
+	}
+	return path.Clean("/" + strings.Join(parts, "/"))
+}
 
 func SecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,18 +54,18 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Permissions-Policy", PermissionsPolicy)
 
-		path := r.URL.Path
+		reqPath := canonicalRequestPath(r)
 		switch {
-		case strings.HasPrefix(path, "/api/"):
+		case reqPath == "/healthz" || strings.HasPrefix(reqPath, "/api/"):
 			h.Set("Cache-Control", "no-store, no-cache, must-revalidate")
-		case strings.HasSuffix(path, ".css"),
-			strings.HasSuffix(path, ".js"),
-			strings.HasSuffix(path, ".svg"),
-			strings.HasSuffix(path, ".png"),
-			strings.HasSuffix(path, ".woff2"),
-			strings.HasSuffix(path, ".ttf"):
+		case strings.HasSuffix(reqPath, ".css"),
+			strings.HasSuffix(reqPath, ".js"),
+			strings.HasSuffix(reqPath, ".svg"),
+			strings.HasSuffix(reqPath, ".png"),
+			strings.HasSuffix(reqPath, ".woff2"),
+			strings.HasSuffix(reqPath, ".ttf"):
 			h.Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=3600")
-		case path == "/" || path == "/index.html":
+		case reqPath == "/" || reqPath == "/index.html":
 			h.Set("Cache-Control", "no-cache, must-revalidate")
 		}
 
@@ -52,7 +73,7 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// BodyLimit limits the maximum size of incoming request bodies to prevent memory exhaustion DoS.
+// BodyLimit limits incoming request body size.
 func BodyLimit(maxBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +126,9 @@ func CORS(cfg *CORSConfig, next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !cfg.AllowAll {
+			w.Header().Set("Vary", "Origin")
+		}
 		origin := r.Header.Get("Origin")
 		if origin == "" {
 			next.ServeHTTP(w, r)
@@ -119,7 +143,6 @@ func CORS(cfg *CORSConfig, next http.Handler) http.Handler {
 			allowed = true
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Vary", "Origin")
 		}
 
 		if allowed {
