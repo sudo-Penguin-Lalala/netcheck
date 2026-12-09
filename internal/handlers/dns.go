@@ -2,14 +2,18 @@ package handlers
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"codeberg.org/miekg/dns"
@@ -35,16 +39,148 @@ var allowedDNSTypes = map[string]uint16{
 	"DS":     dns.TypeDS,
 }
 
+var (
+	cachedResolverMu      sync.RWMutex
+	cachedResolverAddr    string
+	lastResolvConfCheck   time.Time
+	lastResolvConfModTime time.Time
+	sharedDNSClient       = newSharedDNSClient()
+	sharedTLSClient       = newSharedTLSClient()
+	isDoTResolverPort     = func(portStr string) bool { return portStr == "853" }
+)
+
+func newSharedDNSClient() *dns.Client {
+	tr := dns.NewTransport()
+	tr.ReadTimeout = 5 * time.Second
+	tr.WriteTimeout = 5 * time.Second
+	c := dns.NewClient()
+	c.Transport = tr
+	return c
+}
+
+func newSharedTLSClient() *dns.Client {
+	tr := dns.NewTransport()
+	tr.ReadTimeout = 5 * time.Second
+	tr.WriteTimeout = 5 * time.Second
+	tr.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	c := dns.NewClient()
+	c.Transport = tr
+	return c
+}
+
+func tlsClientForServerName(tlsServerName string) *dns.Client {
+	if tlsServerName == "" {
+		return sharedTLSClient
+	}
+	tr := dns.NewTransport()
+	if sharedTLSClient.Transport != nil {
+		tr.ReadTimeout = sharedTLSClient.Transport.ReadTimeout
+		tr.WriteTimeout = sharedTLSClient.Transport.WriteTimeout
+		if sharedTLSClient.Transport.Dialer != nil {
+			dialer := *sharedTLSClient.Transport.Dialer
+			tr.Dialer = &dialer
+		}
+		if sharedTLSClient.Transport.TLSConfig != nil {
+			cfg := sharedTLSClient.Transport.TLSConfig.Clone()
+			cfg.ServerName = tlsServerName
+			tr.TLSConfig = cfg
+		} else {
+			tr.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: tlsServerName}
+		}
+	} else {
+		tr.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: tlsServerName}
+	}
+	c := dns.NewClient()
+	c.Transport = tr
+	return c
+}
+
+func exchangeOnce(ctx context.Context, client *dns.Client, m *dns.Msg, network, addr string) (*dns.Msg, error) {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	if client.Transport != nil && client.Transport.Dialer != nil {
+		d := *client.Transport.Dialer
+		dialer = &d
+	}
+	var (
+		conn net.Conn
+		err  error
+	)
+	if client.Transport != nil && client.Transport.TLSConfig != nil {
+		conn, err = (&tls.Dialer{NetDialer: dialer, Config: client.Transport.TLSConfig}).DialContext(ctx, network, addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, network, addr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	resp, _, err := client.ExchangeWithConn(ctx, m, conn)
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return resp, err
+}
+
+func exchangeDNS(ctx context.Context, m *dns.Msg, resolverAddr, tlsServerName string) (*dns.Msg, error) {
+	if _, portStr, err := net.SplitHostPort(resolverAddr); err == nil && isDoTResolverPort(portStr) {
+		client := tlsClientForServerName(tlsServerName)
+		return exchangeOnce(ctx, client, m, "tcp", resolverAddr)
+	}
+	resp, err := exchangeOnce(ctx, sharedDNSClient, m, "udp", resolverAddr)
+	if resp != nil && resp.Truncated && ctx.Err() == nil {
+		resp, err = exchangeOnce(ctx, sharedDNSClient, m, "tcp", resolverAddr)
+	}
+	return resp, err
+}
+
+func isDNSTimeout(r *http.Request, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout() && r.Context().Err() == nil
+}
+
 func getSystemResolver() string {
+	now := time.Now()
+	cachedResolverMu.RLock()
+	if cachedResolverAddr != "" && now.Sub(lastResolvConfCheck) < 30*time.Second {
+		addr := cachedResolverAddr
+		cachedResolverMu.RUnlock()
+		return addr
+	}
+	cachedResolverMu.RUnlock()
+
+	cachedResolverMu.Lock()
+	defer cachedResolverMu.Unlock()
+
+	if cachedResolverAddr != "" && now.Sub(lastResolvConfCheck) < 30*time.Second {
+		return cachedResolverAddr
+	}
+	lastResolvConfCheck = now
+
+	fi, err := os.Stat("/etc/resolv.conf")
+	if err == nil && fi.ModTime().Equal(lastResolvConfModTime) && cachedResolverAddr != "" {
+		return cachedResolverAddr
+	}
+
 	config, err := dnsconf.FromFile("/etc/resolv.conf")
 	if err == nil && len(config.Servers) > 0 {
+		if fi != nil {
+			lastResolvConfModTime = fi.ModTime()
+		}
 		port := config.Port
 		if port == "" {
 			port = "53"
 		}
-		return net.JoinHostPort(config.Servers[0], port)
+		cachedResolverAddr = net.JoinHostPort(config.Servers[0], port)
+		return cachedResolverAddr
 	}
-	return "1.1.1.1:53"
+
+	cachedResolverAddr = "1.1.1.1:53"
+	return cachedResolverAddr
 }
 
 func normalizeResolver(server string) string {
@@ -52,15 +188,15 @@ func normalizeResolver(server string) string {
 	if s == "" {
 		return getSystemResolver()
 	}
-	// If already valid host:port (e.g. "[2606:4700:4700::1111]:53" or "1.1.1.1:53" or "dns.google:53")
 	if _, _, err := net.SplitHostPort(s); err == nil {
 		return s
 	}
-	// If wrapped in brackets without port, e.g. "[2606:4700:4700::1111]"
 	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
 		s = s[1 : len(s)-1]
 	}
-	// Try parsing as unbracketed IPv6 with port, e.g. "2001:db8::1:53"
+	if ip, err := netip.ParseAddr(s); err == nil {
+		return net.JoinHostPort(ip.String(), "53")
+	}
 	if idx := strings.LastIndex(s, ":"); idx != -1 {
 		hostPart := s[:idx]
 		portPart := s[idx+1:]
@@ -70,75 +206,145 @@ func normalizeResolver(server string) string {
 			}
 		}
 	}
-	// Default port 53 for hostnames, pure IPv4, or pure IPv6
 	return net.JoinHostPort(s, "53")
 }
 
+var isAllowedResolverPort = func(port int) bool {
+	return port == 53 || port == 853
+}
+
+var (
+	errInvalidResolverFormat = errors.New("invalid DNS resolver format")
+	errInvalidResolverPort   = errors.New("invalid DNS resolver port: only 53 or 853 allowed")
+)
+
 func validateResolverSecurity(ctx context.Context, serverAddr string) (string, error) {
+	addr, _, err := validateResolverWithSNI(ctx, serverAddr)
+	return addr, err
+}
+
+func validateResolverWithSNI(ctx context.Context, serverAddr string) (string, string, error) {
+	addr, _, sni, err := validateResolverCandidates(ctx, serverAddr)
+	return addr, sni, err
+}
+
+func validateResolverCandidates(ctx context.Context, serverAddr string) (string, string, string, error) {
 	host, portStr, err := net.SplitHostPort(serverAddr)
-	if err != nil {
-		return "", fmt.Errorf("invalid resolver format %q: %w", serverAddr, err)
+	if err != nil || strings.TrimSpace(host) == "" {
+		return "", "", "", fmt.Errorf("%w: %q", errInvalidResolverFormat, serverAddr)
 	}
 
 	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return "", fmt.Errorf("invalid resolver port %q", portStr)
+	if err != nil || !isAllowedResolverPort(port) {
+		return "", "", "", fmt.Errorf("%w: %q", errInvalidResolverPort, portStr)
 	}
+	canonicalPort := strconv.Itoa(port)
 
-	if engine.AllowPrivateTargets() {
-		if ip, err := netip.ParseAddr(host); err == nil {
-			return net.JoinHostPort(ip.String(), portStr), nil
-		}
-		if ip, ok := engine.ParseLooseIPv4(host); ok {
-			return net.JoinHostPort(ip.String(), portStr), nil
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err == nil && len(ips) > 0 {
-			if addr, ok := netip.AddrFromSlice(ips[0].IP); ok {
-				return net.JoinHostPort(addr.Unmap().String(), portStr), nil
-			}
-		}
-		return serverAddr, nil
-	}
-
+	var tlsServerName string
+	var isIPLiteral bool
+	var resolvedIP netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
-		if engine.IsRestrictedIP(ip) {
-			return "", engine.ErrRestrictedIP
-		}
-		return net.JoinHostPort(ip.String(), portStr), nil
+		resolvedIP = ip
+		isIPLiteral = true
+	} else if ip, ok := engine.ParseLooseIPv4(host); ok {
+		resolvedIP = ip
+		isIPLiteral = true
+	} else {
+		tlsServerName = strings.TrimSuffix(host, ".")
 	}
 
-	if ip, ok := engine.ParseLooseIPv4(host); ok {
-		if engine.IsRestrictedIP(ip) {
-			return "", engine.ErrRestrictedIP
-		}
-		return net.JoinHostPort(ip.String(), portStr), nil
+	policy := engine.GetTargetPolicy()
+	if policy == engine.PolicyUnrestricted {
+		return net.JoinHostPort(host, canonicalPort), "", tlsServerName, nil
 	}
 
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	var fallbackAddr string
+	if !isIPLiteral {
+		cleanHost := strings.TrimSuffix(host, ".")
+		if !isValidHostname(cleanHost) {
+			return "", "", "", fmt.Errorf("%w: %q", errInvalidResolverFormat, serverAddr)
+		}
+		if policy == engine.PolicyPublic && engine.IsInternalHostname(cleanHost) {
+			return "", "", "", engine.ErrRestrictedIP
+		}
+		lookupCtx := ctx
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			lookupCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+		}
+		addrs, err := dnsResolverLookupNetIP(lookupCtx, "ip", host)
+		if err != nil {
+			return "", "", "", fmt.Errorf("resolve custom dns resolver %q: %w", host, err)
+		}
+		if len(addrs) == 0 {
+			return "", "", "", fmt.Errorf("no IP addresses found for dns resolver %q", host)
+		}
+		var firstV4, firstV6 netip.Addr
+		for _, addr := range addrs {
+			if engine.IsRestrictedIPWithPolicy(addr, policy) {
+				return "", "", "", engine.ErrRestrictedIP
+			}
+			clean := addr.WithZone("").Unmap()
+			if clean.Is4() && !firstV4.IsValid() {
+				firstV4 = clean
+			} else if clean.Is6() && !firstV6.IsValid() {
+				firstV6 = clean
+			}
+		}
+		if firstV4.IsValid() {
+			resolvedIP = firstV4
+			if firstV6.IsValid() {
+				fallbackAddr = net.JoinHostPort(firstV6.String(), canonicalPort)
+			}
+		} else {
+			resolvedIP = firstV6
+		}
+	}
+
+	if !resolvedIP.IsValid() {
+		return "", "", "", fmt.Errorf("no valid IP addresses found for dns resolver %q", host)
+	}
+
+	if engine.IsRestrictedIPWithPolicy(resolvedIP, policy) {
+		return "", "", "", engine.ErrRestrictedIP
+	}
+	clean := resolvedIP.WithZone("").Unmap()
+	return net.JoinHostPort(clean.String(), canonicalPort), fallbackAddr, tlsServerName, nil
+}
+
+func resolveDNSServerWithFallback(w http.ResponseWriter, ctx context.Context, customServer string) (string, string, string, string, bool) {
+	trimmed := strings.TrimSpace(customServer)
+	if trimmed == "" {
+		sysAddr := getSystemResolver()
+		if engine.GetTargetPolicy() == engine.PolicyPublic {
+			if h, _, err := net.SplitHostPort(sysAddr); err == nil {
+				if ip, err := netip.ParseAddr(h); err == nil && engine.IsRestrictedIPWithPolicy(ip, engine.PolicyPublic) {
+					sysAddr = "1.1.1.1:53"
+				}
+			}
+		}
+		return sysAddr, "", "", "system", true
+	}
+	validated, fallback, tlsServerName, err := validateResolverCandidates(ctx, normalizeResolver(trimmed))
 	if err != nil {
-		return "", fmt.Errorf("resolve custom dns resolver %q: %w", host, err)
-	}
-	if len(ips) == 0 {
-		return "", fmt.Errorf("no IP addresses found for dns resolver %q", host)
-	}
-
-	var selectedIP netip.Addr
-	for _, ipAddr := range ips {
-		if addr, ok := netip.AddrFromSlice(ipAddr.IP); ok {
-			addr = addr.Unmap()
-			if engine.IsRestrictedIP(addr) {
-				return "", engine.ErrRestrictedIP
-			}
-			if !selectedIP.IsValid() {
-				selectedIP = addr
-			}
+		if errors.Is(err, engine.ErrRestrictedIP) {
+			HandleError(w, err)
+			return "", "", "", "", false
 		}
+		if errors.Is(err, errInvalidResolverFormat) {
+			JSONError(w, http.StatusBadRequest, "Invalid DNS resolver format")
+			return "", "", "", "", false
+		}
+		if errors.Is(err, errInvalidResolverPort) {
+			JSONError(w, http.StatusBadRequest, "Invalid DNS resolver port: only 53 or 853 allowed")
+			return "", "", "", "", false
+		}
+		log.Printf("[WARN] Custom DNS resolver validation failed: %v", err)
+		JSONError(w, http.StatusBadRequest, "Invalid DNS resolver: unable to validate or resolve server")
+		return "", "", "", "", false
 	}
-	if !selectedIP.IsValid() {
-		return "", fmt.Errorf("no valid IP addresses found for dns resolver %q", host)
-	}
-	return net.JoinHostPort(selectedIP.String(), portStr), nil
+	return validated, fallback, tlsServerName, validated, true
 }
 
 func formatRR(rr dns.RR) string {
@@ -195,12 +401,106 @@ func setEdns0(msg *dns.Msg, size uint16, do bool) {
 	msg.Security = do
 }
 
-func reverseAddr(ipStr string) (string, error) {
-	addr, err := netip.ParseAddr(ipStr)
-	if err != nil {
-		return "", err
+func parseArpaPrefix(fqdn string) (netip.Prefix, bool) {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(fqdn), "."))
+	if strings.HasSuffix(lower, ".in-addr.arpa") {
+		prefix := strings.TrimSuffix(lower, ".in-addr.arpa")
+		parts := strings.Split(prefix, ".")
+		if len(parts) >= 1 && len(parts) <= 4 {
+			var octets [4]byte
+			for i, p := range parts {
+				if len(p) == 0 || len(p) > 3 {
+					return netip.Prefix{}, false
+				}
+				for j := 0; j < len(p); j++ {
+					if p[j] < '0' || p[j] > '9' {
+						return netip.Prefix{}, false
+					}
+				}
+				val, err := strconv.Atoi(p)
+				if err != nil || val < 0 || val > 255 {
+					return netip.Prefix{}, false
+				}
+				octets[len(parts)-1-i] = byte(val)
+			}
+			return netip.PrefixFrom(netip.AddrFrom4(octets), len(parts)*8), true
+		}
 	}
-	return dnsutil.ReverseAddr(addr.Unmap()), nil
+	if strings.HasSuffix(lower, ".ip6.arpa") {
+		prefix := strings.TrimSuffix(lower, ".ip6.arpa")
+		parts := strings.Split(prefix, ".")
+		if len(parts) >= 1 && len(parts) <= 32 {
+			var b [16]byte
+			for i, p := range parts {
+				if len(p) != 1 {
+					return netip.Prefix{}, false
+				}
+				var nib byte
+				c := p[0]
+				switch {
+				case c >= '0' && c <= '9':
+					nib = c - '0'
+				case c >= 'a' && c <= 'f':
+					nib = c - 'a' + 10
+				default:
+					return netip.Prefix{}, false
+				}
+				nibbleIdx := len(parts) - 1 - i
+				if nibbleIdx%2 == 0 {
+					b[nibbleIdx/2] |= nib << 4
+				} else {
+					b[nibbleIdx/2] |= nib
+				}
+			}
+			return netip.PrefixFrom(netip.AddrFrom16(b), len(parts)*4), true
+		}
+	}
+	return netip.Prefix{}, false
+}
+
+func parseArpaIP(fqdn string) (netip.Addr, bool) {
+	p, ok := parseArpaPrefix(fqdn)
+	if !ok || p.Bits() != p.Addr().BitLen() {
+		return netip.Addr{}, false
+	}
+	return p.Addr(), true
+}
+
+func rcodeName(rcode uint16) string {
+	if name, ok := dns.RcodeToString[rcode]; ok {
+		return name
+	}
+	return fmt.Sprintf("RCODE %d", rcode)
+}
+
+// dnsResolverLookupNetIP is a test seam for resolver-candidate resolution.
+var dnsResolverLookupNetIP = net.DefaultResolver.LookupNetIP
+
+// resolverPairIsLocal reports whether primary and fallback (if any) are both
+// local. Internal/private targets must never fall back to a public resolver.
+func resolverPairIsLocal(primary, fallback string) bool {
+	return resolverIsLocal(primary) && (fallback == "" || resolverIsLocal(fallback))
+}
+
+// resolverIsLocal reports whether resolver addr is private/loopback/link-local/CGNAT/ULA.
+func resolverIsLocal(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return false
+	}
+	ip = ip.WithZone("").Unmap()
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	if ip.Is4() {
+		b := ip.As4()
+		return b[0] == 100 && (b[1]&0xc0) == 64
+	}
+	return false
 }
 
 func DnsHandler(w http.ResponseWriter, r *http.Request) {
@@ -225,8 +525,17 @@ func DnsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	target = strings.TrimRight(target, ".")
 
-	if !isValidHostOrIP(target) {
-		JSONError(w, http.StatusBadRequest, "Invalid target host: Must be a valid FQDN (RFC 1123, max 253 chars)")
+	cleanTarget := normalizeTarget(target)
+	if _, err := netip.ParseAddr(cleanTarget); err == nil {
+		JSONError(w, http.StatusBadRequest, "Invalid target host: Must be a valid domain name (use rDNS for IP addresses)")
+		return
+	}
+	if _, ok := engine.ParseLooseIPv4(cleanTarget); ok {
+		JSONError(w, http.StatusBadRequest, "Invalid target host: Must be a valid domain name (use rDNS for IP addresses)")
+		return
+	}
+	if !isValidDNSName(target) {
+		JSONError(w, http.StatusBadRequest, "Invalid target host: Must be a valid DNS domain name (max 253 chars)")
 		return
 	}
 
@@ -240,20 +549,33 @@ func DnsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var resolverAddr string
-	if customServer := strings.TrimSpace(req.Server); customServer != "" {
-		validated, err := validateResolverSecurity(r.Context(), normalizeResolver(customServer))
-		if err != nil {
-			if errors.Is(err, engine.ErrRestrictedIP) {
-				HandleError(w, err)
-				return
-			}
-			JSONError(w, http.StatusBadRequest, fmt.Sprintf("Invalid DNS resolver: %v", err))
+	policy := engine.GetTargetPolicy()
+	if policy != engine.PolicyUnrestricted {
+		lowerTarget := strings.ToLower(strings.TrimSuffix(cleanTarget, "."))
+		if policy == engine.PolicyPublic && engine.IsInternalHostname(lowerTarget) {
+			HandleError(w, engine.ErrRestrictedIP)
 			return
 		}
-		resolverAddr = validated
-	} else {
-		resolverAddr = getSystemResolver()
+		if arpaPrefix, ok := parseArpaPrefix(lowerTarget); ok && engine.IsRestrictedIPWithPolicy(arpaPrefix.Addr(), policy) {
+			HandleError(w, engine.ErrRestrictedIP)
+			return
+		}
+	}
+
+	resolverAddr, fallbackAddr, tlsServerName, resolverLabel, ok := resolveDNSServerWithFallback(w, r.Context(), req.Server)
+	if !ok {
+		return
+	}
+	if policy != engine.PolicyUnrestricted {
+		lowerTarget := strings.ToLower(strings.TrimSuffix(cleanTarget, "."))
+		internal := engine.IsInternalHostname(lowerTarget)
+		if arpaPrefix, isArpa := parseArpaPrefix(lowerTarget); isArpa && engine.IsRestrictedIPWithPolicy(arpaPrefix.Addr(), engine.PolicyPublic) {
+			internal = true
+		}
+		if internal && !resolverPairIsLocal(resolverAddr, fallbackAddr) {
+			HandleError(w, engine.ErrRestrictedIP)
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -265,28 +587,30 @@ func DnsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.RecursionDesired = true
-	// 1232-byte buffer avoids UDP fragmentation per DNS Flag Day / RFC 8900
+	// RFC 8900: 1232-byte DNS buffer avoids UDP fragmentation
 	setEdns0(m, 1232, true)
 
-	client := dns.NewClient()
-	resp, _, err := client.Exchange(ctx, m, "udp", resolverAddr)
-
-	// Retry over TCP if truncated
-	if resp != nil && resp.Truncated {
-		resp, _, err = client.Exchange(ctx, m, "tcp", resolverAddr)
+	resp, err := exchangeDNS(ctx, m, resolverAddr, tlsServerName)
+	if err != nil && fallbackAddr != "" && ctx.Err() == nil && !isDNSTimeout(r, err) {
+		resp, err = exchangeDNS(ctx, m, fallbackAddr, tlsServerName)
 	}
 
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if isDNSTimeout(r, err) {
 			JSONError(w, http.StatusGatewayTimeout, "DNS Timeout: Upstream resolver did not respond within 5000ms")
 			return
 		}
-		JSONError(w, http.StatusBadGateway, fmt.Sprintf("DNS resolution failed: %v", err))
+		JSONError(w, http.StatusBadGateway, "DNS resolution failed: upstream resolver unreachable")
 		return
 	}
 
 	if resp == nil {
 		JSONError(w, http.StatusBadGateway, "DNS resolution failed: empty response from resolver")
+		return
+	}
+
+	if resp.Rcode == dns.RcodeServerFailure || resp.Rcode == dns.RcodeRefused {
+		JSONError(w, http.StatusBadGateway, fmt.Sprintf("DNS resolution failed: upstream resolver returned %s (RCODE %d)", rcodeName(resp.Rcode), resp.Rcode))
 		return
 	}
 
@@ -300,20 +624,28 @@ func DnsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if resp.Rcode != dns.RcodeSuccess && len(resp.Answer) == 0 {
+		JSONError(w, http.StatusBadGateway, fmt.Sprintf("DNS resolution failed: upstream resolver returned %s (RCODE %d)", rcodeName(resp.Rcode), resp.Rcode))
+		return
+	}
+
 	var records []string
 	var cnames []string
-	var ttl uint32
+	var ttl, cnameTTL uint32
+	var hasTTL, hasCnameTTL bool
 	for _, ans := range resp.Answer {
 		rrType := dns.RRToType(ans)
 		if rrType == qtype {
 			records = append(records, formatRR(ans))
-			if ttl == 0 && ans.Header() != nil {
+			if !hasTTL && ans.Header() != nil {
 				ttl = ans.Header().TTL
+				hasTTL = true
 			}
 		} else if rrType == dns.TypeCNAME && qtype != dns.TypeCNAME {
 			cnames = append(cnames, formatRR(ans))
-			if ttl == 0 && ans.Header() != nil {
-				ttl = ans.Header().TTL
+			if !hasCnameTTL && ans.Header() != nil {
+				cnameTTL = ans.Header().TTL
+				hasCnameTTL = true
 			}
 		}
 	}
@@ -321,8 +653,15 @@ func DnsHandler(w http.ResponseWriter, r *http.Request) {
 	if len(records) == 0 && len(cnames) > 0 {
 		records = cnames
 	}
+	if !hasTTL && hasCnameTTL {
+		ttl = cnameTTL
+	}
 
 	if len(records) == 0 {
+		if resp.Rcode != dns.RcodeSuccess {
+			JSONError(w, http.StatusBadGateway, fmt.Sprintf("DNS resolution failed: upstream resolver returned %s (RCODE %d)", rcodeName(resp.Rcode), resp.Rcode))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{
@@ -336,7 +675,7 @@ func DnsHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"records":  records,
 		"ttl":      ttl,
-		"resolver": resolverAddr,
+		"resolver": resolverLabel,
 	})
 }
 
@@ -359,33 +698,31 @@ func RdnsHandler(w http.ResponseWriter, r *http.Request) {
 	if ipStr == "" {
 		ipStr = strings.TrimSpace(req.Target)
 	}
+	if strings.HasPrefix(ipStr, "[") && strings.HasSuffix(ipStr, "]") {
+		ipStr = ipStr[1 : len(ipStr)-1]
+	}
+	ipStr = strings.ReplaceAll(ipStr, "%25", "%")
 
 	addr, err := netip.ParseAddr(ipStr)
 	if err != nil {
 		JSONError(w, http.StatusBadRequest, "Invalid IP address: Must be a valid IPv4 or IPv6 format")
 		return
 	}
-	addr = addr.Unmap()
-	if !engine.AllowPrivateTargets() && engine.IsRestrictedIP(addr) {
+	if addr.Zone() != "" || engine.IsRestrictedIP(addr) {
 		HandleError(w, engine.ErrRestrictedIP)
 		return
 	}
+	addr = addr.WithZone("").Unmap()
 	arpa := dnsutil.ReverseAddr(addr)
 
-	var resolverAddr string
-	if customServer := strings.TrimSpace(req.Server); customServer != "" {
-		validated, err := validateResolverSecurity(r.Context(), normalizeResolver(customServer))
-		if err != nil {
-			if errors.Is(err, engine.ErrRestrictedIP) {
-				HandleError(w, err)
-				return
-			}
-			JSONError(w, http.StatusBadRequest, fmt.Sprintf("Invalid DNS resolver: %v", err))
-			return
-		}
-		resolverAddr = validated
-	} else {
-		resolverAddr = getSystemResolver()
+	resolverAddr, fallbackAddr, tlsServerName, _, ok := resolveDNSServerWithFallback(w, r.Context(), req.Server)
+	if !ok {
+		return
+	}
+	if engine.GetTargetPolicy() != engine.PolicyUnrestricted &&
+		engine.IsRestrictedIPWithPolicy(addr, engine.PolicyPublic) && !resolverPairIsLocal(resolverAddr, fallbackAddr) {
+		HandleError(w, engine.ErrRestrictedIP)
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -399,22 +736,36 @@ func RdnsHandler(w http.ResponseWriter, r *http.Request) {
 	m.RecursionDesired = true
 	setEdns0(m, 1232, false)
 
-	client := dns.NewClient()
-	resp, _, err := client.Exchange(ctx, m, "udp", resolverAddr)
-	if resp != nil && resp.Truncated {
-		resp, _, err = client.Exchange(ctx, m, "tcp", resolverAddr)
+	resp, err := exchangeDNS(ctx, m, resolverAddr, tlsServerName)
+	if err != nil && fallbackAddr != "" && ctx.Err() == nil && !isDNSTimeout(r, err) {
+		resp, err = exchangeDNS(ctx, m, fallbackAddr, tlsServerName)
 	}
 
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if isDNSTimeout(r, err) {
 			JSONError(w, http.StatusGatewayTimeout, "rDNS Timeout: Resolver did not respond within 5000ms")
 			return
 		}
-		JSONError(w, http.StatusBadGateway, fmt.Sprintf("rDNS lookup failed: %v", err))
+		JSONError(w, http.StatusBadGateway, "rDNS lookup failed: upstream resolver unreachable")
 		return
 	}
 
-	if resp == nil || len(resp.Answer) == 0 || resp.Rcode == dns.RcodeNameError {
+	if resp == nil {
+		JSONError(w, http.StatusBadGateway, "rDNS lookup failed: empty response from resolver")
+		return
+	}
+
+	if resp.Rcode == dns.RcodeServerFailure || resp.Rcode == dns.RcodeRefused {
+		JSONError(w, http.StatusBadGateway, fmt.Sprintf("rDNS lookup failed: upstream resolver returned %s (RCODE %d)", rcodeName(resp.Rcode), resp.Rcode))
+		return
+	}
+
+	if resp.Rcode != dns.RcodeSuccess && resp.Rcode != dns.RcodeNameError && len(resp.Answer) == 0 {
+		JSONError(w, http.StatusBadGateway, fmt.Sprintf("rDNS lookup failed: upstream resolver returned %s (RCODE %d)", rcodeName(resp.Rcode), resp.Rcode))
+		return
+	}
+
+	if len(resp.Answer) == 0 || resp.Rcode == dns.RcodeNameError {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]string{

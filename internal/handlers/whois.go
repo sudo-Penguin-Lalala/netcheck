@@ -10,19 +10,23 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/sudo-Penguin-Lalala/netcheck/internal/engine"
 	"golang.org/x/sync/singleflight"
+	"golang.org/x/time/rate"
 )
 
 const (
 	maxWhoisBytes = 512 * 1024
-	whoisTimeout  = 6 * time.Second
+	whoisTimeout  = 8 * time.Second
 )
+
+var errRDAPNotFound = errors.New("rdap domain not found")
 
 type WhoisResult struct {
 	Registrar   *string  `json:"registrar"`
@@ -33,9 +37,59 @@ type WhoisResult struct {
 }
 
 var (
-	whoisCache = expirable.NewLRU[string, WhoisResult](5000, nil, 12*time.Hour)
-	whoisGroup singleflight.Group
+	whoisCache    = expirable.NewLRU[string, WhoisResult](256, nil, 12*time.Hour)
+	whoisNegCache = expirable.NewLRU[string, WhoisResult](256, nil, 5*time.Minute)
+	whoisGroup    singleflight.Group
+	tldLimiterLRU = expirable.NewLRU[string, *rate.Limiter](500, nil, 10*time.Minute)
+	tldLimiterMu  sync.Mutex
 )
+
+func isRawWhoisDisabled() bool {
+	v := strings.TrimSpace(os.Getenv("DISABLE_RAW_WHOIS"))
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+}
+
+func getTLDPort43Limiter(tld string) *rate.Limiter {
+	tldLimiterMu.Lock()
+	defer tldLimiterMu.Unlock()
+
+	lim, ok := tldLimiterLRU.Get(tld)
+	if ok {
+		return lim
+	}
+	lim = rate.NewLimiter(rate.Limit(2), 5)
+	tldLimiterLRU.Add(tld, lim)
+	return lim
+}
+
+func isNoMatchResult(res *WhoisResult) bool {
+	if res == nil {
+		return false
+	}
+	if res.Registrar != nil || res.Created != nil || res.Expires != nil || len(res.Nameservers) > 0 {
+		return false
+	}
+	lower := strings.ToLower(res.Raw)
+	indicators := []string{
+		"no match",
+		"not found",
+		"no data found",
+		"no entries found",
+		"domain not found",
+		"status: free",
+		"status: available",
+		"domain unknown",
+		"object does not exist",
+		"no information available",
+		"is not registered",
+	}
+	for _, ind := range indicators {
+		if strings.Contains(lower, ind) {
+			return true
+		}
+	}
+	return false
+}
 
 func WhoisHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -61,12 +115,12 @@ func WhoisHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	target = strings.ToLower(strings.TrimRight(target, "."))
 
-	if !strings.Contains(target, ".") || !isValidHostname(target) {
+	if _, ok := engine.ParseLooseIPv4(target); ok || !strings.Contains(target, ".") || !isValidHostname(target) {
 		JSONError(w, http.StatusBadRequest, "Invalid domain name: WHOIS requires a valid FQDN (e.g. example.com)")
 		return
 	}
-	if err := checkTargetSecurity(r.Context(), target); err != nil {
-		HandleError(w, err)
+	if engine.GetTargetPolicy() != engine.PolicyUnrestricted && engine.HasInternalDNSSuffix(target) {
+		HandleError(w, engine.ErrRestrictedIP)
 		return
 	}
 
@@ -75,30 +129,60 @@ func WhoisHandler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(cached)
 		return
 	}
+	if negCached, ok := whoisNegCache.Get(target); ok {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(negCached)
+		return
+	}
 
 	baseCtx := context.WithoutCancel(r.Context())
 	resultVal, err, _ := whoisGroup.Do(target, func() (any, error) {
 		if cached, ok := whoisCache.Get(target); ok {
 			return cached, nil
 		}
+		if negCached, ok := whoisNegCache.Get(target); ok {
+			return negCached, nil
+		}
 
 		rdapCtx, rdapCancel := context.WithTimeout(baseCtx, 5*time.Second)
 		res, rdapErr := queryRDAP(rdapCtx, target)
 		rdapCancel()
 		if rdapErr == nil && res != nil {
-			whoisCache.Add(target, *res)
+			if isNoMatchResult(res) {
+				whoisNegCache.Add(target, *res)
+			} else {
+				whoisCache.Add(target, *res)
+			}
 			return *res, nil
+		}
+
+		if isRawWhoisDisabled() {
+			if errors.Is(rdapErr, errRDAPNotFound) {
+				notFoundRes := WhoisResult{
+					Nameservers: []string{},
+					Raw:         fmt.Sprintf("Domain not found (RDAP 404): %s is not registered or has no RDAP record.", target),
+				}
+				whoisNegCache.Add(target, notFoundRes)
+				return notFoundRes, nil
+			}
+			if rdapErr != nil {
+				return nil, fmt.Errorf("rdap failed and raw whois is disabled: %w", rdapErr)
+			}
+			return nil, errors.New("unable to retrieve RDAP records for target domain (raw whois disabled)")
 		}
 
 		rawCtx, rawCancel := context.WithTimeout(baseCtx, 7*time.Second)
 		res, rawErr := queryRawWhois(rawCtx, target)
 		rawCancel()
 		if rawErr == nil && res != nil {
-			whoisCache.Add(target, *res)
+			if isNoMatchResult(res) {
+				whoisNegCache.Add(target, *res)
+			} else {
+				whoisCache.Add(target, *res)
+			}
 			return *res, nil
 		}
 
-		// Don't poison the 12h LRU cache on transient network failures
 		if rawErr != nil {
 			return nil, fmt.Errorf("whois failed: %w", rawErr)
 		}
@@ -124,8 +208,16 @@ func WhoisHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
+func getRDAPURL(target string) string {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("RDAP_BASE_URL")), "/")
+	if base == "" {
+		base = "https://rdap.org"
+	}
+	return fmt.Sprintf("%s/domain/%s", base, target)
+}
+
 func queryRDAP(ctx context.Context, target string) (*WhoisResult, error) {
-	url := fmt.Sprintf("https://rdap.org/domain/%s", target)
+	url := getRDAPURL(target)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -138,7 +230,12 @@ func queryRDAP(ctx context.Context, target string) (*WhoisResult, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, errRDAPNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("rdap returned status %d", resp.StatusCode)
 	}
 
@@ -207,9 +304,11 @@ func queryRDAP(ctx context.Context, target string) (*WhoisResult, error) {
 		return nil, errors.New("empty rdap record")
 	}
 
-	var prettyBuf bytes.Buffer
-	if err := json.Indent(&prettyBuf, bodyBytes, "", "  "); err == nil {
-		bodyBytes = prettyBuf.Bytes()
+	if len(bodyBytes) <= 32*1024 {
+		var prettyBuf bytes.Buffer
+		if err := json.Indent(&prettyBuf, bodyBytes, "", "  "); err == nil && prettyBuf.Len() <= maxWhoisBytes {
+			bodyBytes = prettyBuf.Bytes()
+		}
 	}
 
 	return &WhoisResult{
@@ -217,7 +316,7 @@ func queryRDAP(ctx context.Context, target string) (*WhoisResult, error) {
 		Created:     created,
 		Expires:     expires,
 		Nameservers: nameservers,
-		Raw:         string(bodyBytes),
+		Raw:         engine.TruncateUTF8(string(bodyBytes), 64*1024),
 	}, nil
 }
 
@@ -247,24 +346,31 @@ func queryRawWhois(ctx context.Context, domain string) (*WhoisResult, error) {
 	if len(parts) < 2 {
 		return nil, errors.New("invalid domain for tld referral")
 	}
-	tld := parts[len(parts)-1]
+	tld := strings.ToLower(parts[len(parts)-1])
 
-	ianaRaw, err := sendWhoisTCP(ctx, "whois.iana.org", tld)
+	lim := getTLDPort43Limiter(tld)
+	if err := lim.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("port 43 rate limit on TLD .%s exceeded: %w", tld, err)
+	}
+
+	ianaServer := strings.TrimSpace(os.Getenv("IANA_WHOIS_SERVER"))
+	if ianaServer == "" {
+		ianaServer = "whois.iana.org"
+	}
+
+	ianaRaw, err := sendWhoisTCP(ctx, ianaServer, tld)
 	if err != nil {
 		return nil, fmt.Errorf("iana query failed: %w", err)
 	}
 
 	referralServer := findWhoisField(ianaRaw, "refer", "whois")
-	if referralServer == "" {
-		return &WhoisResult{
-			Raw:         ianaRaw,
-			Nameservers: parseWhoisNameservers(ianaRaw),
-		}, nil
-	}
-
-	serverRaw, err := sendWhoisTCP(ctx, referralServer, domain)
-	if err != nil {
-		return nil, fmt.Errorf("referral query failed: %w", err)
+	serverRaw := ianaRaw
+	if referralServer != "" {
+		refRaw, err := sendWhoisTCP(ctx, referralServer, domain)
+		if err != nil {
+			return nil, fmt.Errorf("referral query failed: %w", err)
+		}
+		serverRaw = refRaw
 	}
 
 	reg := findWhoisField(serverRaw, "registrar", "sponsoring registrar", "registrar name", "organisation")
@@ -285,13 +391,24 @@ func queryRawWhois(ctx context.Context, domain string) (*WhoisResult, error) {
 		expires = &exp
 	}
 
-	return &WhoisResult{
+	nameservers := parseWhoisNameservers(serverRaw)
+	res := &WhoisResult{
 		Registrar:   registrar,
 		Created:     created,
 		Expires:     expires,
-		Nameservers: parseWhoisNameservers(serverRaw),
+		Nameservers: nameservers,
 		Raw:         serverRaw,
-	}, nil
+	}
+	if registrar == nil && created == nil && expires == nil && len(nameservers) == 0 && !isNoMatchResult(res) {
+		return nil, errors.New("unstructured or rate-limited whois response")
+	}
+
+	res.Raw = engine.TruncateUTF8(res.Raw, 64*1024)
+	return res, nil
+}
+
+var isAllowedWhoisPort = func(port string) bool {
+	return port == "43"
 }
 
 func sendWhoisTCP(ctx context.Context, server, query string) (string, error) {
@@ -300,29 +417,20 @@ func sendWhoisTCP(ctx context.Context, server, query string) (string, error) {
 		return "", errors.New("empty whois server")
 	}
 
-	// Verify the referral server is public before dialing port 43
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, server)
-	if err != nil {
-		return "", fmt.Errorf("resolve whois server %s: %w", server, err)
+	host := server
+	port := "43"
+	if h, p, err := net.SplitHostPort(server); err == nil {
+		host = h
+		port = p
 	}
-	if len(ips) == 0 {
-		return "", fmt.Errorf("no IPs for whois server %s", server)
-	}
-
-	var safeIP netip.Addr
-	for _, ip := range ips {
-		addr, ok := netip.AddrFromSlice(ip.IP)
-		if ok && !engine.IsRestrictedIP(addr.Unmap()) {
-			safeIP = addr.Unmap()
-			break
-		}
-	}
-	if !safeIP.IsValid() {
-		return "", fmt.Errorf("whois server %s resolved to restricted IP addresses", server)
+	if !isAllowedWhoisPort(port) {
+		return "", fmt.Errorf("whois referral port %q rejected: only port 43 allowed", port)
 	}
 
-	dialer := net.Dialer{Timeout: whoisTimeout}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(safeIP.String(), "43"))
+	dialCtx, cancel := context.WithTimeout(ctx, whoisTimeout)
+	defer cancel()
+
+	conn, err := engine.SSRFDialContextWithPolicy(dialCtx, "tcp", net.JoinHostPort(host, port), engine.UpstreamPolicy())
 	if err != nil {
 		return "", err
 	}
@@ -351,6 +459,7 @@ func sendWhoisTCP(ctx context.Context, server, query string) (string, error) {
 
 func findWhoisField(text string, keys ...string) string {
 	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	keyMap := make(map[string]struct{}, len(keys))
 	for _, k := range keys {
 		keyMap[strings.ToLower(k)] = struct{}{}
@@ -373,6 +482,7 @@ func findWhoisField(text string, keys ...string) string {
 
 func parseWhoisNameservers(text string) []string {
 	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	targetKeys := map[string]struct{}{
 		"name server": {}, "nserver": {}, "nameserver": {}, "name servers": {}, "dns": {},
 	}

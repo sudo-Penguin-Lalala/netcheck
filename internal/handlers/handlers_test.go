@@ -3,9 +3,12 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -31,10 +34,11 @@ func TestJSONErrorFormat(t *testing.T) {
 }
 
 func TestPingHandler_BlocksPrivate(t *testing.T) {
-	_ = os.Unsetenv("ALLOW_PRIVATE_TARGETS")
+	t.Setenv("ALLOW_PRIVATE_TARGETS", "")
 
 	body := []byte(`{"host": "127.0.0.1", "count": 4}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/ping", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 
 	PingHandler(rec, req)
@@ -45,11 +49,11 @@ func TestPingHandler_BlocksPrivate(t *testing.T) {
 }
 
 func TestPortHandler_Validations(t *testing.T) {
-	_ = os.Unsetenv("ALLOW_PRIVATE_TARGETS")
+	t.Setenv("ALLOW_PRIVATE_TARGETS", "")
 
-	// 1. Invalid Port
 	body := []byte(`{"host": "1.1.1.1", "port": 70000}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/port", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	PortHandler(rec, req)
 
@@ -57,9 +61,9 @@ func TestPortHandler_Validations(t *testing.T) {
 		t.Errorf("Expected status 400 for port > 65535, got %d", rec.Code)
 	}
 
-	// 2. Private host blocked
 	body = []byte(`{"host": "192.168.1.1", "port": 80}`)
 	req = httptest.NewRequest(http.MethodPost, "/api/port", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	PortHandler(rec, req)
 
@@ -74,19 +78,20 @@ func TestIPLookupHandler_RejectsPrivate(t *testing.T) {
 
 	IPLookupHandler(rec, req)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("Expected 400 Bad Request for private IP lookup, got %d", rec.Code)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 Forbidden for private IP lookup, got %d", rec.Code)
 	}
 
 	var res map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &res)
-	if res["error"] != "forbidden" {
-		t.Errorf("Expected error code 'forbidden', got %q", res["error"])
+	if res["error"] != "private_blocked" {
+		t.Errorf("Expected error code 'private_blocked', got %q", res["error"])
 	}
 }
 
 func TestExtractClientIP_TrustedProxies(t *testing.T) {
-	// Request coming from loopback (trusted proxy default 127.0.0.1)
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1")
+	t.Setenv("TRUST_CF_HEADER", "1")
 	req := httptest.NewRequest(http.MethodGet, "/api/ip", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
 	req.Header.Set("CF-Connecting-IP", "203.0.113.195")
@@ -96,7 +101,6 @@ func TestExtractClientIP_TrustedProxies(t *testing.T) {
 		t.Errorf("Expected extracted IP 203.0.113.195, got %q", clientIP)
 	}
 
-	// Request coming from untrusted remote address
 	reqUntrusted := httptest.NewRequest(http.MethodGet, "/api/ip", nil)
 	reqUntrusted.RemoteAddr = "198.51.100.5:12345"
 	reqUntrusted.Header.Set("CF-Connecting-IP", "203.0.113.195")
@@ -133,22 +137,154 @@ func TestHeadersHandler(t *testing.T) {
 		t.Errorf("Expected user-agent header preserved, got %q", res.Headers["user-agent"])
 	}
 	if res.Headers["x-custom-header"] != "Hello-NetCheck" {
-		t.Errorf("Expected x-custom-header preserved, got %q", res.Headers["x-custom-header"])
+		t.Errorf("Unknown x-custom-header should be shown, got %q", res.Headers["x-custom-header"])
+	}
+	if res.Headers["authorization"] != "REDACTED" {
+		t.Errorf("Authorization value should be redacted, got %q", res.Headers["authorization"])
+	}
+	if res.Headers["cookie"] != "REDACTED" {
+		t.Errorf("Cookie value should be redacted, got %q", res.Headers["cookie"])
 	}
 
-	// Sensitive headers must be dropped
-	if _, ok := res.Headers["authorization"]; ok {
-		t.Errorf("Authorization header should have been dropped")
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
+		mReq := httptest.NewRequest(m, "/api/headers", nil)
+		mRec := httptest.NewRecorder()
+		HeadersHandler(mRec, mReq)
+		if mRec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("Expected 405 Method Not Allowed for %s, got %d", m, mRec.Code)
+		}
 	}
-	if _, ok := res.Headers["cookie"]; ok {
-		t.Errorf("Cookie header should have been dropped")
+}
+
+func TestHandleError_SanitizesOpErrorURLErrorAndFallback(t *testing.T) {
+	t.Run("net.OpError", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		opErr := &net.OpError{
+			Op:     "read",
+			Net:    "tcp",
+			Source: &net.TCPAddr{IP: net.ParseIP("10.0.0.5"), Port: 41234},
+			Addr:   &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 43},
+			Err:    errors.New("i/o timeout"),
+		}
+		HandleError(rec, opErr)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("expected 502, got %d", rec.Code)
+		}
+		body := rec.Body.String()
+		for _, leak := range []string{"10.0.0.5", "192.0.2.1", "41234", ":43", "i/o timeout"} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("OpError leaked %q in response: %s", leak, body)
+			}
+		}
+	})
+
+	t.Run("url.Error", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		uErr := &url.Error{
+			Op:  "Get",
+			URL: "http://10.0.0.9:8080/internal-secret",
+			Err: errors.New("dial tcp 10.0.0.9:8080: connection refused"),
+		}
+		HandleError(rec, uErr)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("expected 502, got %d", rec.Code)
+		}
+		body := rec.Body.String()
+		for _, leak := range []string{"10.0.0.9", "8080", "internal-secret", "connection refused"} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("url.Error leaked %q in response: %s", leak, body)
+			}
+		}
+	})
+
+	t.Run("fallback", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		HandleError(rec, errors.New("internal socket failure 172.16.0.5:43"))
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("expected 502, got %d", rec.Code)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "172.16.0.5") {
+			t.Fatalf("fallback error leaked internal IP: %s", body)
+		}
+		if !strings.Contains(body, "Upstream diagnostic request failed") {
+			t.Fatalf("expected sanitized fallback message, got: %s", body)
+		}
+	})
+}
+
+func TestIsValidDNSName_Vs_IsValidHostname(t *testing.T) {
+	dnsOnlyValid := []string{
+		"_dmarc.example.com",
+		"_sip._tcp.example.com",
+		"_acme-challenge.example.com",
+		"selector._domainkey.example.com",
+		"sub_domain.example.com",
+	}
+	for _, host := range dnsOnlyValid {
+		if !isValidDNSName(host) {
+			t.Errorf("isValidDNSName(%q) = false, want true", host)
+		}
+		if isValidHostname(host) {
+			t.Errorf("isValidHostname(%q) = true, want false (RFC 1123 rejects underscore)", host)
+		}
 	}
 
-	// POST method not allowed
-	postReq := httptest.NewRequest(http.MethodPost, "/api/headers", nil)
-	postRec := httptest.NewRecorder()
-	HeadersHandler(postRec, postReq)
-	if postRec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("Expected 405 Method Not Allowed, got %d", postRec.Code)
+	bothValid := []string{
+		"example.com",
+		"sub-1.example.co.uk",
+	}
+	for _, host := range bothValid {
+		if !isValidDNSName(host) || !isValidHostname(host) {
+			t.Errorf("expected both isValidDNSName and isValidHostname to accept %q", host)
+		}
+	}
+
+	bothInvalid := []string{
+		"",
+		"   ",
+		strings.Repeat("a", 254) + ".com",
+		strings.Repeat("a", 64) + ".com",
+		"example.123",
+		"-leading.example.com",
+		"trailing-.example.com",
+		"bad..example.com",
+		"bad host.example.com",
+		"bad!host.example.com",
+		"example.com..",
+	}
+	for _, host := range bothInvalid {
+		if isValidDNSName(host) {
+			t.Errorf("isValidDNSName(%q) = true, want false", host)
+		}
+		if isValidHostname(host) {
+			t.Errorf("isValidHostname(%q) = true, want false", host)
+		}
+	}
+}
+
+func TestNonDNSHandlers_StillRejectUnderscore(t *testing.T) {
+	payload := `{"host":"_dmarc.example.com","target":"_dmarc.example.com","port":443}`
+	endpoints := []struct {
+		name    string
+		handler http.HandlerFunc
+		path    string
+	}{
+		{"Ping", PingHandler, "/api/ping"},
+		{"Ssl", SslHandler, "/api/ssl"},
+		{"Http", HttpHandler, "/api/http"},
+		{"Port", PortHandler, "/api/port"},
+		{"Whois", WhoisHandler, "/api/whois"},
+	}
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			ep.handler(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("%s accepted underscore hostname, got %d: %s", ep.name, rec.Code, rec.Body.String())
+			}
+		})
 	}
 }

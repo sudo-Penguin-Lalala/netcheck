@@ -22,8 +22,8 @@ func PingHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := req.getTarget()
-	if err := checkTargetSecurity(r.Context(), target); err != nil {
+	target, err := checkRemoteTargetSecurity(r.Context(), req.getTarget())
+	if err != nil {
 		HandleError(w, err)
 		return
 	}
@@ -73,6 +73,10 @@ func PingHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(gpRes.Results) == 0 {
+		JSONError(w, http.StatusBadGateway, "Upstream probe returned no results")
+		return
+	}
 	sent := 0
 	recv := 0
 	lossPct := 100.0
@@ -92,6 +96,10 @@ func PingHandler(w http.ResponseWriter, r *http.Request) {
 		minRTT = toFloat(res.Stats.Min)
 		avgRTT = toFloat(res.Stats.Avg)
 		maxRTT = toFloat(res.Stats.Max)
+	}
+	if sent <= 0 {
+		JSONError(w, http.StatusBadGateway, "Upstream probe returned no results")
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -121,8 +129,13 @@ func TracerouteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := req.getTarget()
-	if err := checkTargetSecurity(r.Context(), target); err != nil {
+	if req.MaxHops < 0 || req.MaxHops > 64 {
+		JSONError(w, http.StatusBadRequest, "max_hops must be between 1 and 64")
+		return
+	}
+
+	target, err := checkRemoteTargetSecurity(r.Context(), req.getTarget())
+	if err != nil {
 		HandleError(w, err)
 		return
 	}
@@ -170,7 +183,11 @@ func TracerouteHandler(w http.ResponseWriter, r *http.Request) {
 		LatencyMS *float64 `json:"latency_ms"`
 	}
 
-	var hops []HopOut
+	if len(gpRes.Results) == 0 || len(gpRes.Results[0].Result.Hops) == 0 {
+		JSONError(w, http.StatusBadGateway, "Upstream probe returned no results")
+		return
+	}
+	hops := []HopOut{}
 	if len(gpRes.Results) > 0 {
 		for i, h := range gpRes.Results[0].Result.Hops {
 			var bestRTT *float64
@@ -193,6 +210,9 @@ func TracerouteHandler(w http.ResponseWriter, r *http.Request) {
 				LatencyMS: bestRTT,
 			})
 		}
+		if req.MaxHops > 0 && len(hops) > req.MaxHops {
+			hops = hops[:req.MaxHops]
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -210,8 +230,8 @@ func MtrHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := req.getTarget()
-	if err := checkTargetSecurity(r.Context(), target); err != nil {
+	target, err := checkRemoteTargetSecurity(r.Context(), req.getTarget())
+	if err != nil {
 		HandleError(w, err)
 		return
 	}
@@ -268,7 +288,11 @@ func MtrHandler(w http.ResponseWriter, r *http.Request) {
 		WorstMS  *float64 `json:"worst_ms"`
 	}
 
-	var hops []MtrHopOut
+	if len(gpRes.Results) == 0 || len(gpRes.Results[0].Result.Hops) == 0 {
+		JSONError(w, http.StatusBadGateway, "Upstream probe returned no results")
+		return
+	}
+	hops := []MtrHopOut{}
 	if len(gpRes.Results) > 0 {
 		for i, h := range gpRes.Results[0].Result.Hops {
 			sent := toInt(h.Stats.Total)

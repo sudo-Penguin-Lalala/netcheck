@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -38,20 +37,12 @@ func setupMockGlobalping(t *testing.T) func() {
 		})
 	}))
 
-	prevAPI := os.Getenv("GLOBALPING_API")
-	_ = os.Setenv("GLOBALPING_API", mockGP.URL)
+	t.Setenv("GLOBALPING_API", mockGP.URL)
+	t.Cleanup(mockGP.Close)
 
-	return func() {
-		mockGP.Close()
-		if prevAPI != "" {
-			_ = os.Setenv("GLOBALPING_API", prevAPI)
-		} else {
-			_ = os.Unsetenv("GLOBALPING_API")
-		}
-	}
+	return func() {}
 }
 
-// Chaos Test 1: Bizarre, Malformed, and Pathological JSON Payloads
 func TestChaos_MalformedJSONPayloads(t *testing.T) {
 	cleanup := setupMockGlobalping(t)
 	defer cleanup()
@@ -122,79 +113,78 @@ func TestChaos_MalformedJSONPayloads(t *testing.T) {
 	}
 }
 
-// Chaos Test 2: Wild, Weird & Edge-Case Hostname / Target Inputs
 func TestChaos_WildTargetInputs(t *testing.T) {
+	t.Setenv("TARGET_POLICY", "public")
 	cleanup := setupMockGlobalping(t)
 	defer cleanup()
 
-	wildTargets := []string{
-		"",
-		" ",
-		"   google.com   ",
-		"google..com",
-		"..",
-		"...",
-		".",
-		"http://google.com",
-		"https://google.com/path?query=1#hash",
-		"ftp://google.com",
-		"file:///etc/passwd",
-		"javascript:alert(1)",
-		"//google.com",
-		"://",
-		":///",
-		"google.com:443",
-		"1.1.1.1:80",
-		"[::1]:443",
-		"example.com; rm -rf /",
-		"example.com && ping 8.8.8.8",
-		"example.com | cat /etc/passwd",
-		"example.com`id`",
-		"example.com$(id)",
-		strings.Repeat("a", 254) + ".com",
-		strings.Repeat("a", 300) + ".com",
-		"label-with-trailing-hyphen-.com",
-		"-label-with-leading-hyphen.com",
-		"0177.0.0.1",
-		"0x7f.0.0.1",
-		"2130706433",
-		"127.1",
-		"::ffff:127.0.0.1",
-		"64:ff9b::127.0.0.1",
-		"2002:7f00:0001::",
-		"169.254.169.254",
-		"10.0.0.1",
-		"192.168.1.1",
-		"172.16.0.1",
-		"224.0.0.1", // Multicast
-		"240.0.0.1", // Class E
-		"255.255.255.255",
-		"0.0.0.0",
+	wildTargets := []struct {
+		target     string
+		expectCode int
+	}{
+		{"", http.StatusBadRequest},
+		{" ", http.StatusBadRequest},
+		{"google..com", http.StatusBadRequest},
+		{"..", http.StatusBadRequest},
+		{"...", http.StatusBadRequest},
+		{".", http.StatusBadRequest},
+		{"ftp://google.com", http.StatusBadRequest},
+		{"file:///etc/passwd", http.StatusBadRequest},
+		{"javascript:alert(1)", http.StatusBadRequest},
+		{"//google.com", http.StatusBadRequest},
+		{"://", http.StatusBadRequest},
+		{":///", http.StatusBadRequest},
+		{"[::1]:443", http.StatusForbidden},
+		{"example.com; rm -rf /", http.StatusBadRequest},
+		{"example.com && ping 8.8.8.8", http.StatusBadRequest},
+		{"example.com | cat /etc/passwd", http.StatusBadRequest},
+		{"example.com`id`", http.StatusBadRequest},
+		{"example.com$(id)", http.StatusBadRequest},
+		{strings.Repeat("a", 254) + ".com", http.StatusBadRequest},
+		{strings.Repeat("a", 300) + ".com", http.StatusBadRequest},
+		{"label-with-trailing-hyphen-.com", http.StatusBadRequest},
+		{"-label-with-leading-hyphen.com", http.StatusBadRequest},
+		{"0177.0.0.1", http.StatusForbidden},
+		{"0x7f.0.0.1", http.StatusForbidden},
+		{"2130706433", http.StatusForbidden},
+		{"127.1", http.StatusForbidden},
+		{"::ffff:127.0.0.1", http.StatusForbidden},
+		{"64:ff9b::127.0.0.1", http.StatusForbidden},
+		{"2002:7f00:0001::", http.StatusForbidden},
+		{"169.254.169.254", http.StatusForbidden},
+		{"10.0.0.1", http.StatusForbidden},
+		{"192.168.1.1", http.StatusForbidden},
+		{"172.16.0.1", http.StatusForbidden},
+		{"224.0.0.1", http.StatusForbidden},
+		{"240.0.0.1", http.StatusForbidden},
+		{"255.255.255.255", http.StatusForbidden},
+		{"0.0.0.0", http.StatusForbidden},
 	}
 
-	for _, target := range wildTargets {
-		t.Run("Target_"+target, func(t *testing.T) {
-			body, _ := json.Marshal(map[string]any{"target": target, "port": 80})
+	for _, tc := range wildTargets {
+		t.Run("Target_"+tc.target, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{"target": tc.target, "port": 80})
 			req := httptest.NewRequest(http.MethodPost, "/api/port", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 
 			defer func() {
 				if r := recover(); r != nil {
-					t.Fatalf("PANIC on target %q: %v", target, r)
+					t.Fatalf("PANIC on target %q: %v", tc.target, r)
 				}
 			}()
 
 			PortHandler(rec, req)
 
-			if rec.Code == http.StatusInternalServerError {
-				t.Errorf("Target %q caused HTTP 500: %s", target, rec.Body.String())
+			if rec.Code != tc.expectCode {
+				t.Errorf("Target %q: expected HTTP %d, got %d (%s)", tc.target, tc.expectCode, rec.Code, rec.Body.String())
 			}
 		})
 	}
 }
 
-// Chaos Test 3: Port Boundary Torture on /api/port
 func TestChaos_PortBoundaryTorture(t *testing.T) {
+	t.Setenv("TARGET_POLICY", "unrestricted")
 	cleanup := setupMockGlobalping(t)
 	defer cleanup()
 
@@ -217,6 +207,7 @@ func TestChaos_PortBoundaryTorture(t *testing.T) {
 		t.Run(fmt.Sprintf("Port_%d", port), func(t *testing.T) {
 			body, _ := json.Marshal(map[string]any{"target": "1.1.1.1", "port": port})
 			req := httptest.NewRequest(http.MethodPost, "/api/port", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 
 			PortHandler(rec, req)
@@ -225,22 +216,22 @@ func TestChaos_PortBoundaryTorture(t *testing.T) {
 				if rec.Code != http.StatusBadRequest {
 					t.Errorf("PortHandler: Expected 400 for out-of-range port %d, got %d", port, rec.Code)
 				}
+			} else if rec.Code != http.StatusOK {
+				t.Errorf("PortHandler: Expected 200 for valid port %d with mock Globalping, got %d: %s", port, rec.Code, rec.Body.String())
 			}
 		})
 	}
 }
 
-// Chaos Test 4: Chaotic DNS Inputs (Crazy types, server names, ports)
 func TestChaos_DNSResolverTorture(t *testing.T) {
 	chaoticServers := []struct {
 		server       string
 		expectStatus int
 	}{
-		{"", 0},
-		{"   ", 0},
 		{":53", http.StatusBadRequest},
 		{"1.1.1.1:abc", http.StatusBadRequest},
 		{"1.1.1.1:65536", http.StatusBadRequest},
+		{"1.1.1.1:6379", http.StatusBadRequest},
 		{"1.1.1.1:0", http.StatusBadRequest},
 		{"1.1.1.1:-53", http.StatusBadRequest},
 		{"999.999.999.999:53", http.StatusBadRequest},
@@ -264,6 +255,7 @@ func TestChaos_DNSResolverTorture(t *testing.T) {
 				"server": cs.server,
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/dns", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 
 			defer func() {
@@ -281,55 +273,55 @@ func TestChaos_DNSResolverTorture(t *testing.T) {
 	}
 }
 
-// Chaos Test 5: IP Lookup Parameter Pollution & Malformed Formats
 func TestChaos_IPLookupFuzzing(t *testing.T) {
-	weirdIPs := []string{
-		"",
-		"   ",
-		"256.1.1.1",
-		"1.2.3.4.5",
-		"999.999.999.999",
-		"::g",
-		"2001:::1",
-		"1.1.1.1%eth0",
-		"1.1.1.1\r\nX-Injected: true",
-		"1.1.1.1<script>alert(1)</script>",
-		"127.0.0.1",
-		"10.0.0.1",
-		"192.168.1.1",
-		"::1",
-		"0.0.0.0",
-		"255.255.255.255",
+	weirdIPs := []struct {
+		ip         string
+		expectCode int
+	}{
+		{"", http.StatusBadRequest},
+		{"   ", http.StatusBadRequest},
+		{"256.1.1.1", http.StatusBadRequest},
+		{"1.2.3.4.5", http.StatusBadRequest},
+		{"999.999.999.999", http.StatusBadRequest},
+		{"::g", http.StatusBadRequest},
+		{"2001:::1", http.StatusBadRequest},
+		{"1.1.1.1%eth0", http.StatusBadRequest},
+		{"1.1.1.1\r\nX-Injected: true", http.StatusBadRequest},
+		{"1.1.1.1<script>alert(1)</script>", http.StatusBadRequest},
+		{"127.0.0.1", http.StatusForbidden},
+		{"10.0.0.1", http.StatusForbidden},
+		{"192.168.1.1", http.StatusForbidden},
+		{"::1", http.StatusForbidden},
+		{"0.0.0.0", http.StatusForbidden},
+		{"255.255.255.255", http.StatusForbidden},
 	}
 
-	for _, ip := range weirdIPs {
-		t.Run("IP_"+ip, func(t *testing.T) {
-			targetURL := "/api/ip-lookup?ip=" + url.QueryEscape(ip)
+	for _, tc := range weirdIPs {
+		t.Run("IP_"+tc.ip, func(t *testing.T) {
+			targetURL := "/api/ip-lookup?ip=" + url.QueryEscape(tc.ip)
 			req := httptest.NewRequest(http.MethodGet, targetURL, nil)
 			rec := httptest.NewRecorder()
 
 			defer func() {
 				if r := recover(); r != nil {
-					t.Fatalf("PANIC on IP %q: %v", ip, r)
+					t.Fatalf("PANIC on IP %q: %v", tc.ip, r)
 				}
 			}()
 
 			IPLookupHandler(rec, req)
 
-			if rec.Code == http.StatusInternalServerError {
-				t.Errorf("IPLookupHandler returned HTTP 500 for %q: %s", ip, rec.Body.String())
+			if rec.Code != tc.expectCode {
+				t.Errorf("IPLookupHandler for %q: expected %d, got %d (%s)", tc.ip, tc.expectCode, rec.Code, rec.Body.String())
 			}
 		})
 	}
 }
 
-// Chaos Test 6: Body Limit Torture (Sending huge payloads)
 func TestChaos_BodyLimitBomb(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/ping", PingHandler)
-	handler := middleware.BodyLimit(1 << 20)(mux) // 1MB limit
+	handler := middleware.BodyLimit(1 << 20)(mux)
 
-	// Create a payload > 1MB (1.5MB of garbage JSON)
 	hugePayload := []byte(`{"target": "` + strings.Repeat("a", 1500000) + `"}`)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/ping", bytes.NewReader(hugePayload))
@@ -349,7 +341,6 @@ func TestChaos_BodyLimitBomb(t *testing.T) {
 	}
 }
 
-// Chaos Test 7: Rate Limiter Map Exhaustion & LRU Bounding
 func TestChaos_RateLimitExhaustion(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/test", func(w http.ResponseWriter, r *http.Request) {
@@ -357,7 +348,6 @@ func TestChaos_RateLimitExhaustion(t *testing.T) {
 	})
 	handler := middleware.RateLimit(mux)
 
-	// Simulate 2000 different IPs firing 1 request each
 	for i := 0; i < 2000; i++ {
 		ip := fmt.Sprintf("198.51.%d.%d", (i/256)%256, i%256)
 		req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
@@ -371,10 +361,8 @@ func TestChaos_RateLimitExhaustion(t *testing.T) {
 	}
 }
 
-// Chaos Test 8: Bearer Token Auth Torture (Huge tokens, timing side-channels)
 func TestChaos_TokenAuthTorture(t *testing.T) {
-	_ = os.Setenv("AUTH_TOKEN", "super-secret-secure-token-12345")
-	defer os.Unsetenv("AUTH_TOKEN")
+	t.Setenv("AUTH_TOKEN", "super-secret-secure-token-12345")
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/secret", func(w http.ResponseWriter, r *http.Request) {
@@ -382,15 +370,14 @@ func TestChaos_TokenAuthTorture(t *testing.T) {
 	})
 	handler := middleware.TokenAuth(mux)
 
-	// Test variations of token lengths and formats
 	testTokens := []string{
 		"",
 		"s",
 		"super",
-		"super-secret-secure-token-12344", // 1 char diff at end
-		"super-secret-secure-token-12345", // Exact match
-		"super-secret-secure-token-123456", // 1 char longer
-		strings.Repeat("X", 100000),       // 100KB giant token
+		"super-secret-secure-token-12344",
+		"super-secret-secure-token-12345",
+		"super-secret-secure-token-123456",
+		strings.Repeat("X", 100000),
 	}
 
 	for _, tok := range testTokens {
@@ -414,7 +401,6 @@ func TestChaos_TokenAuthTorture(t *testing.T) {
 	}
 }
 
-// Chaos Test 9: High-Concurrency Slamming (100 Goroutines firing at once)
 func TestChaos_HighConcurrencySlamming(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -435,11 +421,10 @@ func TestChaos_HighConcurrencySlamming(t *testing.T) {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			<-start // Wait for all goroutines to sync before firing simultaneously
+			<-start
 
 			clientIP := fmt.Sprintf("198.51.100.%d", id%10)
 
-			// 1. Healthz
 			reqH := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
 			reqH.RemoteAddr = clientIP + ":54321"
 			recH := httptest.NewRecorder()
@@ -448,16 +433,15 @@ func TestChaos_HighConcurrencySlamming(t *testing.T) {
 				t.Errorf("Healthz failed under load: %d", recH.Code)
 			}
 
-			// 2. Client IP
 			reqIP := httptest.NewRequest(http.MethodGet, "/api/ip", nil)
 			reqIP.RemoteAddr = clientIP + ":54321"
 			reqIP.Header.Set("Accept", "text/plain")
 			recIP := httptest.NewRecorder()
 			handler.ServeHTTP(recIP, reqIP)
 
-			// 3. Ping with private block
 			body := []byte(`{"target": "127.0.0.1"}`)
 			reqP := httptest.NewRequest(http.MethodPost, "/api/ping", bytes.NewReader(body))
+			reqP.Header.Set("Content-Type", "application/json")
 			reqP.RemoteAddr = clientIP + ":54321"
 			recP := httptest.NewRecorder()
 			handler.ServeHTTP(recP, reqP)
@@ -472,7 +456,6 @@ func TestChaos_HighConcurrencySlamming(t *testing.T) {
 	wg.Wait()
 }
 
-// Chaos Test 10: Premature Client Disconnection (Context Cancellation)
 func TestChaos_PrematureClientDisconnection(t *testing.T) {
 	whoisTarget := "chaos-disconnect-target.com"
 	whoisCache.Add(whoisTarget, WhoisResult{Raw: "mocked"})
@@ -486,6 +469,7 @@ func TestChaos_PrematureClientDisconnection(t *testing.T) {
 		}()
 
 		req := httptest.NewRequest(http.MethodPost, "/api/whois", bytes.NewReader([]byte(`{"target":"`+whoisTarget+`"}`)))
+		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(ctx)
 		rec := httptest.NewRecorder()
 
@@ -497,7 +481,6 @@ func TestChaos_PrematureClientDisconnection(t *testing.T) {
 
 		select {
 		case <-done:
-			// Handled gracefully
 		case <-time.After(2 * time.Second):
 			t.Fatal("Deadlock or hanging goroutine on client disconnect")
 		}
