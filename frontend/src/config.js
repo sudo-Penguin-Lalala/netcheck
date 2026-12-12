@@ -44,3 +44,29 @@ export const TOOL_LABELS = {
 export function toolLabel(tool) {
   return TOOL_LABELS[tool] || tool;
 }
+
+export function safeGetStorage(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function safeSetStorage(key, val) {
+  try {
+    localStorage.setItem(key, val);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeRemoveStorage(key) {
+  try {
+    localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}

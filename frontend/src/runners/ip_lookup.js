@@ -4,22 +4,45 @@
  * AGPL-3.0 License
  */
 
-import { api } from '../core/api.js';
-import { escapeHtml } from '../formatters/text.js';
+import { api } from '../core/api.js?v=38';
+import { escapeHtml } from '../formatters/text.js?v=38';
 
-export async function runIpLookup({ ip }) {
-  const data = await api(`/api/ip-lookup?ip=${encodeURIComponent(ip)}`, { method: 'GET' });
+export async function runIpLookup(payload) {
+  const { ip = '' } = payload && typeof payload === 'object' ? payload : {};
+  const raw = await api(`/api/ip-lookup?ip=${encodeURIComponent(ip)}`, { method: 'GET' });
+  const data = raw && typeof raw === 'object' ? raw : {};
   const fmt = (v) => v ? escapeHtml(v) : '<span class="dim">—</span>';
-  const asnDisplay = data.asn ? (String(data.asn).toUpperCase().startsWith('AS') ? data.asn : `AS${data.asn}`) : '—';
+  const resolvedIp = data.ip || ip || '—';
+  const geoParts = [data.city, data.region, data.country].filter(Boolean);
+  const geoHtml = (geoParts.length ? escapeHtml(geoParts.join(', ')) : '<span class="dim">—</span>') +
+    (data.continent ? ` (${escapeHtml(data.continent)})` : '');
+  const geoText = (geoParts.length ? geoParts.join(', ') : '—') +
+    (data.continent ? ` (${data.continent})` : '');
+  const asnCode = data.asn
+    ? (String(data.asn).toUpperCase().startsWith('AS') ? String(data.asn) : `AS${data.asn}`)
+    : '';
+  const asnHtml = asnCode
+    ? `${escapeHtml(asnCode)}${data.org ? ` ${escapeHtml(data.org)}` : ''}`
+    : (data.org ? escapeHtml(data.org) : '<span class="dim">—</span>');
+  const asnText = asnCode
+    ? `${asnCode}${data.org ? ` ${data.org}` : ''}`
+    : (data.org || '—');
+  const tzHtml = data.timezone
+    ? `${escapeHtml(data.timezone)}${data.utc ? ` (${escapeHtml(data.utc)})` : ''}`
+    : (data.utc ? escapeHtml(data.utc) : '<span class="dim">—</span>');
+  const tzText = data.timezone
+    ? `${data.timezone}${data.utc ? ` (${data.utc})` : ''}`
+    : (data.utc || '—');
   const htmlOut =
-    `<p class="label">ip geolocation · ${escapeHtml(data.ip)}</p>` +
-    `<table aria-label="IP lookup summary">` +
-    `<tr><th>IP</th><td><strong>${escapeHtml(data.ip)}</strong></td></tr>` +
-    `<tr><th>Location</th><td>${fmt(data.city)}, ${fmt(data.region)}, ${fmt(data.country)} (${fmt(data.continent)})</td></tr>` +
-    `<tr><th>ASN</th><td>${escapeHtml(asnDisplay)} ${fmt(data.org)}</td></tr>` +
-    `<tr><th>ISP</th><td>${fmt(data.isp)}</td></tr>` +
-    `<tr><th>Timezone</th><td>${fmt(data.timezone)} (${fmt(data.utc)})</td></tr>` +
-    `</table>`;
-  const rawText = `IP Address: ${data.ip}\nLocation: ${data.city}, ${data.region}, ${data.country} (${data.continent})\nASN: ${asnDisplay} ${data.org || ''}\nISP: ${data.isp || '—'}\nTimezone: ${data.timezone || '—'} (${data.utc || '—'})`;
-  return { html: htmlOut, summary: `${data.city || '—'}, ${data.country || '—'}`, rawText };
+    `<p class="label">ip geolocation · ${escapeHtml(resolvedIp)}</p>` +
+    `<table aria-label="IP lookup summary"><tbody>` +
+    `<tr><th scope="row">IP</th><td><strong>${escapeHtml(resolvedIp)}</strong></td></tr>` +
+    `<tr><th scope="row">Location</th><td>${geoHtml}</td></tr>` +
+    `<tr><th scope="row">ASN</th><td>${asnHtml}</td></tr>` +
+    `<tr><th scope="row">ISP</th><td>${fmt(data.isp)}</td></tr>` +
+    `<tr><th scope="row">Timezone</th><td>${tzHtml}</td></tr>` +
+    `</tbody></table>`;
+  const rawText = `IP Address: ${resolvedIp}\nLocation: ${geoText}\nASN: ${asnText}\nISP: ${data.isp || '—'}\nTimezone: ${tzText}`;
+  const sumParts = [data.city, data.country].filter(Boolean);
+  return { html: htmlOut, summary: sumParts.length ? sumParts.join(', ') : '—', rawText };
 }

@@ -4,17 +4,17 @@
  * AGPL-3.0 License
  */
 
-import { runDns } from './dns.js';
-import { runPing } from './ping.js';
-import { runTraceroute } from './traceroute.js';
-import { runMtr } from './mtr.js';
-import { runPort } from './port.js';
-import { runRdns } from './rdns.js';
-import { runWhois } from './whois.js';
-import { runHeaders } from './headers.js';
-import { runSsl } from './ssl.js';
-import { runIpLookup } from './ip_lookup.js';
-import { runHttp } from './http.js';
+import { runDns } from './dns.js?v=38';
+import { runPing } from './ping.js?v=38';
+import { runTraceroute } from './traceroute.js?v=38';
+import { runMtr } from './mtr.js?v=38';
+import { runPort } from './port.js?v=38';
+import { runRdns } from './rdns.js?v=38';
+import { runWhois } from './whois.js?v=38';
+import { runHeaders } from './headers.js?v=38';
+import { runSsl } from './ssl.js?v=38';
+import { runIpLookup } from './ip_lookup.js?v=38';
+import { runHttp } from './http.js?v=38';
 
 export const runners = {
   dns: runDns,

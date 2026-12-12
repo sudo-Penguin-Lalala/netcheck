@@ -5,6 +5,7 @@
  */
 
 let _currentAbortController = null;
+let _abortReason = '';
 let _lastTelemetryPayload = null;
 let _lastRawTelemetry = '';
 let _lastResultText = '';
@@ -16,6 +17,10 @@ export const state = {
   },
   set currentAbortController(val) {
     _currentAbortController = val;
+    if (val) _abortReason = '';
+  },
+  get abortReason() {
+    return _abortReason;
   },
 
   get lastTelemetryPayload() {
@@ -47,6 +52,7 @@ export const state = {
   },
 
   abortCurrentProbe(reason = 'aborted') {
+    _abortReason = reason;
     if (_currentAbortController) {
       _currentAbortController.abort();
       _currentAbortController = null;
@@ -55,10 +61,19 @@ export const state = {
       clearInterval(_loadingTimer);
       _loadingTimer = null;
     }
-    document.querySelectorAll('.run-btn[aria-busy="true"]').forEach((b) => b.removeAttribute('aria-busy'));
+    // Free every Run button, not just aria-busy ones: a probe aborted by
+    // tab-switch/cancel must not strand its (or any tool's) button disabled
+    // when a different tool's probe later finishes.
+    document.querySelectorAll('.run-btn').forEach((b) => {
+      b.removeAttribute('aria-busy');
+      b.disabled = false;
+    });
     const resultSection = document.querySelector('.result-section');
     if (resultSection) {
       resultSection.setAttribute('aria-busy', 'false');
+      if (reason === 'tab_switch') {
+        resultSection.hidden = true;
+      }
     }
   },
 };

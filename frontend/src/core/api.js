@@ -4,18 +4,20 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS } from '../config.js';
-import { state } from './state.js';
+import { LS_KEYS, safeGetStorage } from '../config.js?v=38';
+import { state } from './state.js?v=38';
 
 export async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' };
-  const token = localStorage.getItem(LS_KEYS.token);
+  const token = safeGetStorage(LS_KEYS.token);
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const opts = {
     ...options,
     headers: { ...headers, ...(options.headers || {}) },
-    signal: options.signal || (state.currentAbortController ? state.currentAbortController.signal : undefined),
+    signal: options.signal !== undefined
+      ? options.signal
+      : (state.currentAbortController ? state.currentAbortController.signal : undefined),
   };
 
   let resp;
@@ -34,11 +36,12 @@ export async function api(path, options = {}) {
   let body = null;
   try {
     body = await resp.json();
-  } catch {
-    /* non-json */
-  }
+  } catch {}
 
   if (!resp.ok) {
+    if (token && resp.status === 401 && typeof document !== 'undefined') {
+      document.dispatchEvent(new CustomEvent('netcheck:auth-status', { detail: { rejected: true } }));
+    }
     const err = new Error(
       (body && (body.message || body.detail)) ||
       `HTTP Error ${resp.status}: Request failed while communicating with server.`
@@ -54,6 +57,10 @@ export async function api(path, options = {}) {
       }
     }
     throw err;
+  }
+
+  if (token && typeof document !== 'undefined') {
+    document.dispatchEvent(new CustomEvent('netcheck:auth-status', { detail: { rejected: false } }));
   }
 
   return body;

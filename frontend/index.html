@@ -2,16 +2,16 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0a0e14" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f4f6f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#11161e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#faf8f5" media="(prefers-color-scheme: light)">
 <meta name="description" content="NetCheck: Self-hosted network diagnostics. ICMP, DNS, TCP traceroute, MTR, port connectivity, SSL/TLS, and WHOIS inspection.">
 <title>NetCheck</title>
 <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
-<link rel="stylesheet" href="/style.css?v=17">
-<script src="/init.js?v=3"></script>
+<script src="/init.js?v=38"></script>
+<link rel="stylesheet" href="/style.css?v=38">
 </head>
 <body class="preload">
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -51,56 +51,53 @@
   </div>
 </header>
 
-<main id="main" class="main">
+<main id="main" class="main" tabindex="-1">
 
-  <!-- IP card auto-loaded -->
+  <!-- IP card -->
   <section class="card ip-card" aria-labelledby="ip-card-title">
     <header class="card-head">
       <div class="card-title-group">
         <h2 id="ip-card-title">&gt; Your connection</h2>
         <span class="card-status" data-ip-status></span>
       </div>
-      <button type="button" class="collapse-btn" data-collapsible-card="ip-card" aria-label="Toggle connection card">
+      <button type="button" class="collapse-btn" data-collapsible-card="ip-card" aria-expanded="true" aria-label="Collapse or Expand connection card">
         <span class="collapse-label-expanded">Collapse [-]</span>
         <span class="collapse-label-collapsed">Expand [+]</span>
         <span class="collapse-arrow" aria-hidden="true">▾</span>
       </button>
     </header>
     <dl class="ip-grid" data-ip-grid>
-      <div class="ip-row"><dt>IPv4</dt><dd data-field="ipv4"><span class="dim">Probing…</span></dd>
-        <button type="button" class="copy-btn" data-copy-target="ipv4" aria-label="Copy IPv4">Copy</button></div>
-      <div class="ip-row"><dt>IPv6</dt><dd data-field="ipv6"><span class="dim">Probing…</span></dd>
-        <button type="button" class="copy-btn" data-copy-target="ipv6" aria-label="Copy IPv6">Copy</button></div>
-      <div class="ip-row"><dt>ISP</dt><dd data-field="isp"><span class="dim">—</span></dd>
-        <button type="button" class="copy-btn" data-copy-target="isp" aria-label="Copy ISP">Copy</button></div>
-      <div class="ip-row"><dt>ASN</dt><dd data-field="asn"><span class="dim">—</span></dd>
-        <button type="button" class="copy-btn" data-copy-target="asn" aria-label="Copy ASN">Copy</button></div>
-      <div class="ip-row"><dt>Location</dt><dd data-field="location"><span class="dim">—</span></dd>
-        <button type="button" class="copy-btn" data-copy-target="location" aria-label="Copy location">Copy</button></div>
+      <div class="ip-row"><dt>IPv4</dt><dd data-field="ipv4"><span class="dim">Probing…</span></dd><dd class="ip-action"><button type="button" class="copy-btn" data-copy-target="ipv4" aria-label="Copy IPv4">Copy</button></dd></div>
+      <div class="ip-row"><dt>IPv6</dt><dd data-field="ipv6"><span class="dim">Probing…</span></dd><dd class="ip-action"><button type="button" class="copy-btn" data-copy-target="ipv6" aria-label="Copy IPv6">Copy</button></dd></div>
+      <div class="ip-row"><dt>ISP</dt><dd data-field="isp"><span class="dim">n/a</span></dd><dd class="ip-action"><button type="button" class="copy-btn" data-copy-target="isp" aria-label="Copy ISP">Copy</button></dd></div>
+      <div class="ip-row"><dt>ASN</dt><dd data-field="asn"><span class="dim">n/a</span></dd><dd class="ip-action"><button type="button" class="copy-btn" data-copy-target="asn" aria-label="Copy ASN">Copy</button></dd></div>
+      <div class="ip-row"><dt>Location</dt><dd data-field="location"><span class="dim">n/a</span></dd><dd class="ip-action"><button type="button" class="copy-btn" data-copy-target="location" aria-label="Copy location">Copy</button></dd></div>
     </dl>
   </section>
 
+  <!-- Tool workspace -->
+  <div class="tool-workspace">
   <!-- Tabs -->
   <div class="tabs" role="tablist" aria-label="Network diagnostic tools">
     <button role="tab" id="tab-dns" aria-controls="panel-dns" aria-selected="true" data-tool="dns" tabindex="0" title="DNS: Query domain resource records (A, AAAA, MX, TXT, PTR) via recursive resolver"><span class="kbd-hint">D</span>NS</button>
     <button role="tab" id="tab-ping" aria-controls="panel-ping" aria-selected="false" data-tool="ping" tabindex="-1" title="Ping (ICMP): Transmit ICMP Echo Requests to measure Round-Trip Time (RTT) and packet loss"><span class="kbd-hint">P</span>ing</button>
     <button role="tab" id="tab-traceroute" aria-controls="panel-traceroute" aria-selected="false" data-tool="traceroute" tabindex="-1" title="Traceroute: Enumerate intermediate L3 routing hops via progressive IP TTL expiration"><span class="kbd-hint">T</span>raceroute</button>
-    <button role="tab" id="tab-mtr" aria-controls="panel-mtr" aria-selected="false" data-tool="mtr" tabindex="-1" title="MTR (My Traceroute): Continuous traceroute and ping to quantify latency and loss per hop"><span class="kbd-hint">M</span>TR</button>
-    <button role="tab" id="tab-port" aria-controls="panel-port" aria-selected="false" data-tool="port" tabindex="-1" title="Port Check: Perform TCP 3-way handshake to determine open, closed, or filtered port states">P<span class="kbd-hint">o</span>rt</button>
+    <button role="tab" id="tab-mtr" aria-controls="panel-mtr" aria-selected="false" data-tool="mtr" tabindex="-1" title="MTR (My Traceroute): Traceroute and ping to quantify latency and loss per hop"><span class="kbd-hint">M</span>TR</button>
+    <button role="tab" id="tab-port" aria-controls="panel-port" aria-selected="false" data-tool="port" tabindex="-1" title="Port Check: Perform TCP 3-way handshake to check whether a port accepts TCP connections">P<span class="kbd-hint">o</span>rt</button>
     <button role="tab" id="tab-rdns" aria-controls="panel-rdns" aria-selected="false" data-tool="rdns" tabindex="-1" title="Reverse DNS (PTR): Resolve IPv4/IPv6 address to its canonical Fully Qualified Domain Name (FQDN)"><span class="kbd-hint">R</span>everse&nbsp;DNS</button>
     <button role="tab" id="tab-whois" aria-controls="panel-whois" aria-selected="false" data-tool="whois" tabindex="-1" title="WHOIS: Query domain registry databases for registrar, name servers, and expiration lifecycle"><span class="kbd-hint">W</span>HOIS</button>
     <button role="tab" id="tab-headers" aria-controls="panel-headers" aria-selected="false" data-tool="headers" tabindex="-1" title="HTTP Headers: Inspect request headers forwarded by browser client to this host"><span class="kbd-hint">H</span>eaders</button>
-    <button role="tab" id="tab-ssl" aria-controls="panel-ssl" aria-selected="false" data-tool="ssl" tabindex="-1" title="SSL/TLS: Validate X.509 certificate expiry, SANs, cipher suites, and CA trust chain"><span class="kbd-hint">S</span>SL</button>
-    <button role="tab" id="tab-ip-lookup" aria-controls="panel-ip-lookup" aria-selected="false" data-tool="ip-lookup" tabindex="-1" title="IP Geolocation/ASN: Identify ISP routing domain, BGP Autonomous System Number, and physical location"><span class="kbd-hint">I</span>P</button>
+    <button role="tab" id="tab-ssl" aria-controls="panel-ssl" aria-selected="false" data-tool="ssl" tabindex="-1" title="SSL/TLS: Check X.509 certificate expiry, SANs, and issuer (expiry only, no chain validation)"><span class="kbd-hint">S</span>SL</button>
+    <button role="tab" id="tab-ip-lookup" aria-controls="panel-ip-lookup" aria-selected="false" data-tool="ip-lookup" tabindex="-1" title="IP Geolocation/ASN: Identify ISP routing domain, BGP Autonomous System Number, and approximate location"><span class="kbd-hint">I</span>P</button>
     <button role="tab" id="tab-http" aria-controls="panel-http" aria-selected="false" data-tool="http" tabindex="-1" title="HTTP Probe: Measure response latency, HTTP status codes, redirection chain, and TLS handshake">HTTP<span class="kbd-hint" aria-hidden="true">&nbsp;X</span></button>
   </div>
 
-  <!-- Panel templates ------------------------------------------------------ -->
+  <!-- Panels -->
   <section role="tabpanel" id="panel-dns" aria-labelledby="tab-dns" class="panel">
     <form class="tool-form" data-tool="dns" novalidate>
       <div class="field field-grow">
         <label for="dns-host">Host</label>
-        <input id="dns-host" name="host" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="example.com or sub.domain.com" required>
+        <input id="dns-host" name="host" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="example.com or sub.domain.com" required>
       </div>
       <div class="field">
         <label for="dns-type">Record</label>
@@ -129,11 +126,11 @@
     <form class="tool-form" data-tool="ping" novalidate>
       <div class="field field-grow">
         <label for="ping-host">Host</label>
-        <input id="ping-host" name="host" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or 2606:4700::1111" required>
+        <input id="ping-host" name="host" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or 2606:4700::1111" required>
       </div>
       <div class="field field-small">
         <label for="ping-count">Count</label>
-        <input id="ping-count" name="count" type="number" min="1" max="10" value="4" inputmode="numeric" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+        <input id="ping-count" name="count" type="number" min="1" max="10" value="4" inputmode="numeric" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
       </div>
       <div class="field field-small">
         <label for="ping-location">Probe</label>
@@ -155,11 +152,11 @@
     <form class="tool-form" data-tool="traceroute" novalidate>
       <div class="field field-grow">
         <label for="trace-host">Host</label>
-        <input id="trace-host" name="host" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or domain.com" required>
+        <input id="trace-host" name="host" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or domain.com" required>
       </div>
       <div class="field field-small">
         <label for="trace-max">Max hops</label>
-        <input id="trace-max" name="max_hops" type="number" min="1" max="64" value="30" inputmode="numeric" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+        <input id="trace-max" name="max_hops" type="number" min="1" max="64" value="30" inputmode="numeric" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
       </div>
       <div class="field field-small">
         <label for="trace-location">Probe</label>
@@ -181,7 +178,7 @@
     <form class="tool-form" data-tool="mtr" novalidate>
       <div class="field field-grow">
         <label for="mtr-host">Host</label>
-        <input id="mtr-host" name="host" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or gateway.fqdn" required>
+        <input id="mtr-host" name="host" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or gateway.fqdn" required>
       </div>
       <div class="field field-small">
         <label for="mtr-location">Probe</label>
@@ -203,15 +200,15 @@
     <form class="tool-form" data-tool="port" novalidate>
       <div class="field field-grow">
         <label for="port-host">Host</label>
-        <input id="port-host" name="host" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="192.168.1.1 or domain.com" required>
+        <input id="port-host" name="host" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or domain.com" required>
       </div>
       <div class="field field-small">
         <label for="port-port">Port</label>
-        <input id="port-port" name="port" type="number" min="1" max="65535" placeholder="443 (1-65535)" inputmode="numeric" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+        <input id="port-port" name="port" type="number" min="1" max="65535" value="443" placeholder="443 (1-65535)" inputmode="numeric" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required>
       </div>
       <div class="field field-small">
         <label for="port-timeout">Timeout (s)</label>
-        <input id="port-timeout" name="timeout" type="number" min="0.1" max="10" step="0.1" value="3" inputmode="decimal" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+        <input id="port-timeout" name="timeout" type="number" min="0.1" max="10" step="0.1" value="3" inputmode="decimal" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
       </div>
       <div class="field field-small">
         <label for="port-location">Probe</label>
@@ -230,22 +227,22 @@
   </section>
 
   <section role="tabpanel" id="panel-rdns" aria-labelledby="tab-rdns" class="panel" hidden>
-    <p class="privacy-note" role="note">⚠ Direct Egress: Query originates directly from host server socket (bypasses Globalping).</p>
+    <p class="privacy-note" role="note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg><span>Direct egress: Query originates directly from host server socket (bypasses Globalping).</span></p>
     <form class="tool-form" data-tool="rdns" novalidate>
       <div class="field field-grow">
         <label for="rdns-ip">IP</label>
-        <input id="rdns-ip" name="ip" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="8.8.8.8 or 2001:4860:4860::8888" required>
+        <input id="rdns-ip" name="ip" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="8.8.8.8 or 2001:4860:4860::8888" required>
       </div>
       <button type="submit" class="run-btn">Run<span aria-hidden="true" class="enter-glyph">↵</span></button>
     </form>
   </section>
 
   <section role="tabpanel" id="panel-whois" aria-labelledby="tab-whois" class="panel" hidden>
-    <p class="privacy-note" role="note">⚠ Direct Egress: Query originates directly from host server socket (bypasses Globalping).</p>
+    <p class="privacy-note" role="note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></svg><span>Direct egress: Query originates directly from host server socket (bypasses Globalping).</span></p>
     <form class="tool-form" data-tool="whois" novalidate>
       <div class="field field-grow">
         <label for="whois-target">Domain</label>
-        <input id="whois-target" name="target" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="domain.com (without https://)" required>
+        <input id="whois-target" name="target" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="domain.com (without https://)" required>
       </div>
       <button type="submit" class="run-btn">Run<span aria-hidden="true" class="enter-glyph">↵</span></button>
     </form>
@@ -262,11 +259,11 @@
     <form class="tool-form" data-tool="ssl" novalidate>
       <div class="field field-grow">
         <label for="ssl-host">Host</label>
-        <input id="ssl-host" name="host" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="domain.com" required>
+        <input id="ssl-host" name="host" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="domain.com" required>
       </div>
       <div class="field field-small">
         <label for="ssl-port">Port</label>
-        <input id="ssl-port" name="port" type="number" min="1" max="65535" value="443" inputmode="numeric" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+        <input id="ssl-port" name="port" type="number" min="1" max="65535" value="443" inputmode="numeric" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
       </div>
       <div class="field field-small">
         <label for="ssl-location">Probe</label>
@@ -288,7 +285,7 @@
     <form class="tool-form" data-tool="ip-lookup" novalidate>
       <div class="field field-grow">
         <label for="ipl-host">IP Address</label>
-        <input id="ipl-host" name="ip" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or 2001:4860:4860::8888" required>
+        <input id="ipl-host" name="ip" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="1.1.1.1 or 2001:4860:4860::8888" required>
       </div>
       <button type="submit" class="run-btn">Run<span aria-hidden="true" class="enter-glyph">↵</span></button>
     </form>
@@ -298,7 +295,7 @@
     <form class="tool-form" data-tool="http" novalidate>
       <div class="field field-grow">
         <label for="http-url">URL</label>
-        <input id="http-url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://example.com:443/path" required>
+        <input id="http-url" name="url" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="https://example.com:443/path" required>
       </div>
       <div class="field field-small">
         <label for="http-location">Probe</label>
@@ -315,18 +312,19 @@
       <button type="submit" class="run-btn">Run<span aria-hidden="true" class="enter-glyph">↵</span></button>
     </form>
   </section>
+  </div>
 
   <!-- Result -->
-  <section class="result-section" aria-live="polite" aria-busy="false" data-result-section hidden>
+  <section class="result-section" aria-labelledby="result-title" aria-busy="false" data-result-section hidden>
     <header class="card-head">
-      <h2 data-result-title>&gt; Diagnostics Output</h2>
+      <h2 id="result-title" data-result-title>&gt; Diagnostics output</h2>
       <div class="card-actions">
-        <button type="button" class="copy-btn" data-rerun-result aria-label="Rerun last probe">Rerun ⟳</button>
-        <button type="button" class="copy-btn" data-share-result aria-label="Copy shareable link">Share URL</button>
-        <button type="button" class="copy-btn copy-all" data-copy-result aria-label="Copy result to clipboard">Copy Raw Output</button>
+        <button type="button" class="copy-btn" data-rerun-result aria-label="Rerun last probe"><span>Rerun</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg></button>
+        <button type="button" class="copy-btn" data-share-result aria-label="Share URL: copy shareable link">Share URL</button>
+        <button type="button" class="copy-btn copy-all" data-copy-result aria-label="Copy Raw Output to clipboard">Copy Raw Output</button>
       </div>
     </header>
-    <div class="result-body" data-result-body></div>
+    <div class="result-body" data-result-body aria-live="polite"></div>
   </section>
 
   <!-- History -->
@@ -334,7 +332,7 @@
     <header class="card-head">
       <h2 id="history-title">&gt; History</h2>
       <div class="card-actions">
-        <button type="button" class="collapse-btn" data-collapsible-card="history-card" aria-label="Toggle history list">
+        <button type="button" class="collapse-btn" data-collapsible-card="history-card" aria-expanded="true" aria-label="Collapse or Expand history list">
           <span class="collapse-label-expanded">Collapse [-]</span>
           <span class="collapse-label-collapsed">Expand [+]</span>
           <span class="collapse-arrow" aria-hidden="true">▾</span>
@@ -342,7 +340,7 @@
         <button type="button" class="ghost-btn" data-history-clear>Clear</button>
       </div>
     </header>
-    <ol class="history-list" data-history-list aria-label="Recent runs">
+    <ol id="history-list" class="history-list" data-history-list aria-label="Recent runs">
       <li class="history-empty" data-history-empty>No queries logged in current session.</li>
     </ol>
   </section>
@@ -352,7 +350,7 @@
 <!-- Shortcuts dialog -->
 <dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
   <article class="dialog-body">
-    <header class="card-head"><h2 id="shortcuts-title">&gt; Hotkeys &amp; CLI Navigation</h2>
+    <header class="card-head dialog-head"><h2 id="shortcuts-title">&gt; Hotkeys &amp; CLI navigation</h2>
       <button type="button" class="ghost-btn" data-dialog-close aria-label="Close">Close</button>
     </header>
     <dl class="shortcuts-grid">
@@ -368,7 +366,7 @@
       <dt><kbd>I</kbd></dt><dd>IP tab</dd>
       <dt><kbd>X</kbd></dt><dd>HTTP tab</dd>
       <dt><kbd>Enter</kbd></dt><dd>Run current tool</dd>
-      <dt><kbd>Esc / Ctrl+C</kbd></dt><dd>Cancel running probe</dd>
+      <dt><kbd>Esc</kbd> / <kbd>Ctrl+C</kbd></dt><dd>Cancel running probe</dd>
       <dt><kbd>?</kbd></dt><dd>Show this dialog</dd>
     </dl>
   </article>
@@ -377,8 +375,13 @@
 <!-- Token dialog -->
 <dialog id="token-dialog" aria-labelledby="token-title">
   <article class="dialog-body">
-    <header class="card-head"><h2 id="token-title">&gt; API Authentication Token</h2>
-      <button type="button" class="ghost-btn" data-token-close aria-label="Close">Close</button>
+    <header class="card-head dialog-head">
+      <h2 id="token-title">&gt; Auth token</h2>
+      <div class="dialog-actions">
+        <button type="button" class="ghost-btn" data-token-close aria-label="Close">Close</button>
+        <button type="submit" form="token-form" class="run-btn" id="token-save-btn">Save</button>
+        <button type="button" class="ghost-btn" id="token-clear-btn">Clear</button>
+      </div>
     </header>
     <form class="dialog-form" id="token-form">
       <div id="token-server-status" class="auth-status-box" aria-live="polite">
@@ -386,23 +389,19 @@
       </div>
       <div class="field field-grow">
         <label for="token-input">Bearer Token</label>
-        <input id="token-input" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Enter Bearer token">
-      </div>
-      <div class="dialog-actions">
-        <button type="button" class="ghost-btn" id="token-clear-btn">Clear</button>
-        <button type="submit" class="run-btn" id="token-save-btn">Save</button>
+        <input id="token-input" type="password" enterkeyhint="done" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Enter Bearer token">
       </div>
     </form>
   </article>
 </dialog>
 
-<!-- Toast (transient status messages) -->
+<!-- Toast -->
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <footer class="ftr">
   <p>NetCheck © NNT | <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">AGPL-3.0 License</a> | <a href="https://github.com/sudo-Penguin-Lalala/netcheck" target="_blank" rel="noopener">GitHub</a></p>
 </footer>
 
-<script type="module" src="/app.js?v=15"></script>
+<script type="module" src="/app.js?v=38"></script>
 </body>
 </html>

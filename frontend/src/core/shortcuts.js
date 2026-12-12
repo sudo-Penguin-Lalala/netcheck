@@ -4,10 +4,9 @@
  * AGPL-3.0 License
  */
 
-import { TAB_KEY_MAP } from '../config.js';
-import { showError } from '../ui/results.js';
-import { selectTab } from '../ui/tabs.js';
-import { state } from './state.js';
+import { TAB_KEY_MAP } from '../config.js?v=38';
+import { selectTab } from '../ui/tabs.js?v=38';
+import { state } from './state.js?v=38';
 
 export function initShortcuts() {
   const shortcutsDialog = document.getElementById('shortcuts-dialog');
@@ -24,50 +23,58 @@ export function initShortcuts() {
       }
     });
 
-    if (
-      window.location.hash === '#shortcuts' ||
-      new URLSearchParams(window.location.search).get('dialog') === 'shortcuts'
-    ) {
-      if (!shortcutsDialog.open) shortcutsDialog.showModal();
-    }
   }
 
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (document.querySelector('dialog[open]')) {
+      return;
+    }
+
     const tag = (e.target.tagName || '').toLowerCase();
     const inField = tag === 'input' || tag === 'select' || tag === 'textarea' || e.target.isContentEditable;
 
-    // 1. Abort running probe with Escape or Ctrl+C
-    const isCtrlC = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !window.getSelection()?.toString();
+    const hasFieldSelection =
+      (tag === 'input' || tag === 'textarea') &&
+      typeof e.target.selectionStart === 'number' &&
+      e.target.selectionStart !== e.target.selectionEnd;
+    const hasSelection = hasFieldSelection || Boolean(window.getSelection()?.toString());
+    const cannotReadFieldSelection = inField && typeof e.target.selectionStart !== 'number';
+    const isCtrlC =
+      (e.ctrlKey || e.metaKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      e.key.toLowerCase() === 'c' &&
+      !hasSelection &&
+      !cannotReadFieldSelection;
     if (e.key === 'Escape' || isCtrlC) {
       if (state.currentAbortController) {
         e.preventDefault();
         state.abortCurrentProbe('user_abort');
-        showError('Diagnostics Output', { code: 'cancelled', message: 'Probe cancelled by operator.' });
         return;
       }
     }
 
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-    // 2. Help shortcuts modal
     if (e.key === '?' && !inField) {
       e.preventDefault();
       if (shortcutsDialog) shortcutsDialog.showModal();
       return;
     }
 
-    // 3. Escape when no probe running
     if (e.key === 'Escape') {
-      if (shortcutsDialog && shortcutsDialog.open) return;
-      const active = document.querySelector('.tool-form:not([hidden]) input, [role="tabpanel"]:not([hidden]) input');
-      if (active && document.activeElement === active) {
-        active.value = '';
-        return;
+      const activeInputs = document.querySelectorAll('[role="tabpanel"]:not([hidden]) input');
+      for (const active of activeInputs) {
+        if (document.activeElement === active) {
+          active.value = '';
+          return;
+        }
       }
     }
 
-    // 4. Enter to run current tool when not focused on an interactive element
-    const isInteractive = inField || tag === 'button' || tag === 'a';
+    const role = e.target.getAttribute ? e.target.getAttribute('role') : null;
+    const isInteractive = inField || tag === 'button' || tag === 'a' || tag === 'summary' || role === 'button';
     if (e.key === 'Enter' && !isInteractive) {
       const activeForm = document.querySelector('[role="tabpanel"]:not([hidden]) .tool-form');
       if (activeForm) {
@@ -77,7 +84,6 @@ export function initShortcuts() {
       }
     }
 
-    // 5. Tool tab navigation keys (P, D, T, M, O, R, W, H, S, I, X)
     if (!inField && TAB_KEY_MAP[e.key.toLowerCase()]) {
       e.preventDefault();
       selectTab(TAB_KEY_MAP[e.key.toLowerCase()], { focus: true });

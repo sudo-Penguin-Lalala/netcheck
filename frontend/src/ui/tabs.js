@@ -4,16 +4,19 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS } from '../config.js';
-import { state } from '../core/state.js';
+import { LS_KEYS, safeGetStorage, safeSetStorage } from '../config.js?v=38';
+import { state } from '../core/state.js?v=38';
+import { showToast } from './toast.js?v=38';
 
-export function selectTab(tool, { focus = false } = {}) {
+export function selectTab(tool, { focus = false, focusInput = focus } = {}) {
   const tabs = [...document.querySelectorAll('[role="tab"]')];
+  if (!tabs.some((t) => t.dataset.tool === tool)) return;
   const panels = [...document.querySelectorAll('[role="tabpanel"]')];
 
-  // Cancel any running probe if user navigates to another tab
-  if (state.currentAbortController) {
+  const current = tabs.find((t) => t.getAttribute('aria-selected') === 'true');
+  if (state.currentAbortController && current?.dataset.tool !== tool) {
     state.abortCurrentProbe('tab_switch');
+    showToast('Probe cancelled (tab switch)');
   }
 
   tabs.forEach((t) => {
@@ -32,10 +35,11 @@ export function selectTab(tool, { focus = false } = {}) {
     p.hidden = !active;
   });
 
-  localStorage.setItem(LS_KEYS.tab, tool);
+  safeSetStorage(LS_KEYS.tab, tool);
 
-  if (focus) {
-    const next = document.querySelector(`#panel-${tool} input, #panel-${tool} select`);
+  if (focusInput) {
+    const escapedTool = CSS.escape(tool);
+    const next = document.querySelector(`#panel-${escapedTool} input, #panel-${escapedTool} select`);
     if (next) next.focus();
   }
 }
@@ -51,18 +55,18 @@ export function initTabs() {
         const dir = e.key === 'ArrowRight' ? 1 : -1;
         const idx = tabs.indexOf(t);
         const next = tabs[(idx + dir + tabs.length) % tabs.length];
-        selectTab(next.dataset.tool, { focus: true });
+        selectTab(next.dataset.tool, { focus: true, focusInput: false });
       } else if (e.key === 'Home') {
         e.preventDefault();
-        selectTab(tabs[0].dataset.tool, { focus: true });
+        selectTab(tabs[0].dataset.tool, { focus: true, focusInput: false });
       } else if (e.key === 'End') {
         e.preventDefault();
-        selectTab(tabs[tabs.length - 1].dataset.tool, { focus: true });
+        selectTab(tabs[tabs.length - 1].dataset.tool, { focus: true, focusInput: false });
       }
     });
   });
 
-  const stored = localStorage.getItem(LS_KEYS.tab);
+  const stored = safeGetStorage(LS_KEYS.tab);
   if (stored && tabs.some((t) => t.dataset.tool === stored)) {
     selectTab(stored);
   }
