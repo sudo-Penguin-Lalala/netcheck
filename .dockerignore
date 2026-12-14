@@ -1,53 +1,10 @@
-# Cache
-.cache/
-
-# Git
-.git/
-.gitignore
-
-# Environment & local secrets
-.env
-.env.local
-.env.*.local
-*.env
-
-# IDE / editor
-.idea/
-.vscode/
-*.swp
-*.swo
-.DS_Store
-Thumbs.db
-
-# Logs / runtime
-*.log
-*.pid
-*.sock
-
-# Cloudflare CLI
-.cloudflare/
-
-# Backup & notes
-legacy_python_backup/
-*.md
-docs/
-
-# Local media / screenshots
-*.png
-*.jpg
-*.jpeg
-
-# Go artifacts
-netcheck
-netcheck.exe
-/bin/
-dist/
-*.test
-*.out
-*.prof
-*.trace
-
-# Docker files
-Dockerfile*
-docker-compose*.yml
-.dockerignore
+*
+!go.mod
+!go.sum
+!main.go
+!internal/
+!frontend/
+*_test.go
+**/*_test.go
+**/.DS_Store
+**/*.swp

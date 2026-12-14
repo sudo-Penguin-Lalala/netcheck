@@ -5,6 +5,7 @@ netcheck.exe
 dist/
 *.test
 *.out
+coverage.out
 *.prof
 *.trace
 
@@ -21,17 +22,10 @@ dist/
 *.swo
 .DS_Store
 Thumbs.db
+*.bak
+*.orig
 
 # Logs & runtime sockets
 *.log
 *.pid
 *.sock
-
-# Cloudflare CLI
-.cloudflare/
-
-# Migration backup
-legacy_python_backup/
-
-# Scratch directory
-scratch/

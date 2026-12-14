@@ -3,10 +3,15 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: nnt25/netcheck:latest
+    # Distinct local tag so local builds never shadow the registry image.
+    # To run the published image instead: delete the build: block above and
+    # set image: nnt25/netcheck:latest, then `docker compose pull`.
+    image: netcheck:local
     container_name: netcheck
     restart: unless-stopped
     ports:
+      # Binds all interfaces (LAN + internet if firewall allows). Set AUTH_TOKEN, firewall it,
+      # or use 127.0.0.1:7070:7070 for reverse-proxy-only access.
       - "7070:7070"
     read_only: true
     security_opt:
@@ -19,13 +24,19 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+    # Common environment subset below; full list in .env.example / README.
     # environment:
-    #   PORT: "7070"
-    #   AUTH_TOKEN: "your-random-32-char-token-here"
-    #   GLOBALPING_TOKEN: "your-globalping-token"
-    #   TRUSTED_PROXIES: "127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
-    #   RATE_LIMIT_RPM: "60" # Set to "0" for unlimited (homelab mode)
-    #   RATE_LIMIT_BURST: "20"
-    #   ALLOW_PRIVATE_TARGETS: "0"
-    #   ALLOWED_ORIGINS: ""
-    #   SHUTDOWN_TIMEOUT: "10s"
+      # PORT: "7070"
+      # # Recommended if reachable by untrusted users; optional on trusted LAN
+      # AUTH_TOKEN: "your-random-32-char-token-here"
+      # GLOBALPING_TOKEN: "your-globalping-token"
+      # # TRUSTED_PROXIES is empty (fail-closed) by default; set specific proxy IPs/CIDRs only
+      # TRUSTED_PROXIES: "127.0.0.1,::1"
+      # # Set TRUST_CF_HEADER=1 only when behind Cloudflare Tunnel or Cloudflare CDN (with TRUSTED_PROXIES set)
+      # TRUST_CF_HEADER: "0"
+      # RATE_LIMIT_RPM: "60" # Set to "0" to disable
+      # RATE_LIMIT_BURST: "20"
+      # TARGET_POLICY: "public" # public | homelab (private targets for local port/DNS/rDNS only) | unrestricted
+      # DISABLE_RAW_WHOIS: "0" # Set to 1 to disable outbound TCP port 43
+      # ALLOWED_ORIGINS: ""
+      # SHUTDOWN_TIMEOUT: "15s"

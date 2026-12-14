@@ -3,11 +3,15 @@ name: Build and Push NetCheck Docker Image
 on:
   push:
     branches: [ "main" ]
+    tags: [ 'v*.*.*' ]
+    # No paths-ignore here: it would also apply to tag pushes and could
+    # silently skip building/publishing a release image for a docs-only tag.
+  pull_request:
+    branches: [ "main" ]
     paths-ignore:
       - '**.md'
       - 'LICENSE'
       - '.gitignore'
-      - '.dockerignore'
   release:
     types: [published]
   schedule:
@@ -16,11 +20,11 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a release/tag run mid-publish.
+  cancel-in-progress: ${{ github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   test:
@@ -28,89 +32,236 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
           cache: true
 
       - name: Verify dependencies
         run: go mod verify
 
+      - name: Run govulncheck (Official Go Vulnerability Scanner)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          govulncheck ./...
+
       - name: Static analysis
         run: go vet ./...
 
+      # Hermetic by default: live-network tests need NETCHECK_LIVE_TESTS=1.
       - name: Run unit & race tests
         run: go test -v -race ./...
 
-  build-and-push:
-    name: Build & Push Docker Image
+      - name: Quality gate coverage verification
+        run: |
+          go test -coverprofile=coverage.out ./internal/...
+          TOTAL_COV=$(go tool cover -func=coverage.out | grep total | awk '{print substr($3, 1, length($3)-1)}')
+          echo "Total internal statement coverage: ${TOTAL_COV}%"
+          awk -v cov="$TOTAL_COV" 'BEGIN { if (cov < 65.0) { print "Quality Gate Failed: Coverage " cov "% < 65.0%"; exit 1 } }'
+
+      - name: Build NetCheck binary
+        run: go build -o /tmp/netcheck .
+
+      - name: Upload NetCheck binary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: netcheck-bin
+          path: /tmp/netcheck
+
+  e2e-smoke:
+    name: E2E Playwright Smoke
     needs: test
-    runs-on: [self-hosted, linux, ARM64]
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.50.0-noble
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Download NetCheck binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: netcheck-bin
+          path: /usr/local/bin
+
+      - name: Execute Playwright Smoke Suite
+        run: |
+          chmod +x /usr/local/bin/netcheck
+          npm install -g playwright@1.50.0
+          PORT=8080 /usr/local/bin/netcheck &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          READY=0
+          for i in $(seq 1 30); do
+            if PORT=8080 /usr/local/bin/netcheck -healthcheck >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "NetCheck failed healthcheck within 15s"
+            exit 1
+          fi
+          NODE_PATH="$(npm root -g)" node .github/scripts/smoke.mjs
+
+  build-and-push:
+    name: Build & Push Docker Image
+    needs: [test, e2e-smoke]
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, linux, ARM64]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           keep-state: true
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # `latest` moves only for stable vX.Y.Z tags/releases. A prerelease
+      # tag (v2.1.0-beta) or prerelease release must never overwrite it;
+      # GitHub expressions have no regex, so decide in shell.
+      - name: Check stable release tag
+        id: stable
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "release" ] && [ "$IS_PRERELEASE" = "true" ]; then
+            echo "is_stable=false" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "is_stable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_stable=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: |
             nnt25/netcheck
             ghcr.io/sudo-penguin-lalala/netcheck
           tags: |
-            type=raw,value=latest,enable=${{ github.event_name == 'release' }}
+            type=raw,value=latest,enable=${{ steps.stable.outputs.is_stable == 'true' }}
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-,enable=${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
 
-      - name: Build and load for security scan
-        uses: docker/build-push-action@v6
+      - name: Build and load arm64 for security scan
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: false
           load: true
           platforms: linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: netcheck:scan-arm64
 
-      - name: Scan image with Trivy
+      - name: Scan arm64 image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ fromJson(steps.meta.outputs.json).tags[0] }}
+          image-ref: netcheck:scan-arm64
           format: table
-          exit-code: '0'
+          exit-code: '1'
           severity: CRITICAL,HIGH
           cache-dir: /opt/runner/cache/trivy
           cache: false
 
+      - name: Smoke test built image (docker run)
+        run: |
+          docker rm -f netcheck-smoke 2>/dev/null || true
+          docker run -d --name netcheck-smoke \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            -p 127.0.0.1::7070 netcheck:scan-arm64
+          trap 'docker logs netcheck-smoke || true; docker rm -f netcheck-smoke || true' EXIT
+          SMOKE_PORT=$(docker port netcheck-smoke 7070/tcp | head -n1 | awk -F: '{print $NF}')
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${SMOKE_PORT}/api/healthz"; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          echo
+          if [ "$READY" -ne 1 ]; then
+            echo "Built image failed /api/healthz within 15s"
+            exit 1
+          fi
+          # Real API path, no upstream dependency: private target must be blocked.
+          CODE=$(curl -sS -o /tmp/smoke-body.json -w '%{http_code}' \
+            -X POST "http://127.0.0.1:${SMOKE_PORT}/api/ping" \
+            -H 'Content-Type: application/json' \
+            -d '{"host":"127.0.0.1"}')
+          cat /tmp/smoke-body.json
+          echo
+          if [ "$CODE" != "403" ]; then
+            echo "Expected 403 private_blocked from /api/ping, got $CODE"
+            exit 1
+          fi
+          grep -q 'private_blocked' /tmp/smoke-body.json
+
+      - name: Build and load amd64 for security scan
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          push: false
+          load: true
+          platforms: linux/amd64
+          tags: netcheck:scan-amd64
+
+      - name: Scan amd64 image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: netcheck:scan-amd64
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+          cache-dir: /opt/runner/cache/trivy
+          cache: false
+
+      - name: Clean up local scan images
+        if: always()
+        run: docker image rm -f netcheck:scan-arm64 netcheck:scan-amd64 || true
+
+      # Accepted tradeoff: the pushed multi-arch manifest is a rebuild of the
+      # same context/commit as the scanned+smoked single-arch images above,
+      # not the identical digests (buildx load cannot export a multi-arch
+      # manifest). Layer cache on this runner makes content drift between
+      # the scan builds and this build practically impossible for the same
+      # commit; the guarantee is "same source scanned", not "same digest".
+      # Revisit with push-by-digest + manifest merge if that stops holding.
       - name: Build and push multi-arch
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
