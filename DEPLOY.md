@@ -1,6 +1,6 @@
 # NetCheck Deployment Guide
 
-This guide covers deploying NetCheck v2 in production behind common reverse proxies (Caddy, Nginx, Traefik, Apache, Cloudflare) or on a bare-metal server.
+This guide covers deploying NetCheck behind common reverse proxies (Caddy, Nginx, Traefik, Apache, Cloudflare), directly on a LAN/VPS, or on bare metal.
 
 ---
 
@@ -13,11 +13,11 @@ Key deployment characteristics:
 - **Filesystem:** Run with `read_only: true`. The binary needs no scratch space or temporary directories on disk.
 - **Capabilities:** Drop everything (`cap_drop: [ALL]`). Probes execute over standard TCP/UDP and HTTP sockets; raw socket capabilities (`CAP_NET_RAW`, `CAP_NET_ADMIN`) are unnecessary.
 - **User:** Runs as unprivileged user `10001` (configured in the scratch container's `/etc/passwd`).
-- **Health Check:** `GET /api/healthz` returns JSON with status code `200` (`{"status":"ok","version":"2.0","auth_required":...}`).
+- **Health Check:** `GET /api/healthz` returns JSON with status code `200` (`{"status":"ok","version":"2.1","auth_required":...}`).
 
 ---
 
-## 2. Production Docker Compose
+## 2. Docker Compose (reverse-proxy pattern)
 
 Save this configuration as `docker-compose.yml`:
 
@@ -28,7 +28,8 @@ services:
     container_name: netcheck
     restart: unless-stopped
     ports:
-      # Bind to 127.0.0.1 so the container is only reachable through your reverse proxy
+      # Proxy pattern: localhost bind, only reachable through your reverse proxy.
+      # Direct LAN access instead: use "7070:7070" (all interfaces) + AUTH_TOKEN/firewall. See README bind warning.
       - "127.0.0.1:7070:7070"
     read_only: true
     security_opt:
@@ -41,15 +42,18 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
-    environment:
-      - PORT=7070
+    # environment:
+      # - PORT=7070
       # - AUTH_TOKEN=your-32-char-random-token-here
-      # - ALLOW_PRIVATE_TARGETS=0
-      # - TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
+      # - TARGET_POLICY=public # public | homelab | unrestricted
+      # - DISABLE_RAW_WHOIS=0 # Set to 1 to block outbound TCP port 43
+      # - TRUSTED_PROXIES=127.0.0.1,::1 # Empty (fail-closed) by default
+      # - TRUST_CF_HEADER=0 # Set to 1 only when behind Cloudflare
       # - RATE_LIMIT_RPM=60 # Set to 0 to disable rate limit (unlimited)
       # - RATE_LIMIT_BURST=20
       # - GLOBALPING_TOKEN=your-token-from-globalping
       # - ALLOWED_ORIGINS=https://netcheck.example.com
+      # - SHUTDOWN_TIMEOUT=15s
 ```
 
 Start the service:
@@ -62,7 +66,9 @@ docker compose up -d
 
 ## 3. Reverse Proxy Setups
 
-Always pair NetCheck with a TLS-terminating reverse proxy when exposing it to the internet. Make sure your proxy passes `Host`, `X-Real-IP`, and `X-Forwarded-For` so the rate limiter and client IP tools work accurately.
+Always pair NetCheck with a TLS-terminating reverse proxy when exposing it to the internet, and set `AUTH_TOKEN` if untrusted users can reach it. Make sure your proxy passes `Host`, `X-Real-IP`, and `X-Forwarded-For` so the rate limiter and client IP tools work accurately.
+
+Since v2.1.0, `TRUSTED_PROXIES` defaults to empty (fail-closed); without setting it to your proxy's IP/CIDR, forwarded client IPs are ignored.
 
 ### Caddy (Recommended)
 
@@ -73,11 +79,12 @@ netcheck.example.com {
     reverse_proxy 127.0.0.1:7070 {
         header_up Host {host}
         header_up X-Real-IP {remote_host}
+        header_up -CF-Connecting-IP
     }
 }
 ```
 
-*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1` in NetCheck so it trusts Caddy's forwarded headers.
+*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` in NetCheck so it trusts Caddy's forwarded headers (`TRUST_CF_HEADER` remains `0` by default).
 
 ---
 
@@ -87,8 +94,9 @@ Standard Nginx virtual host with HTTP/2 and extended read timeouts for deep trac
 
 ```nginx
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on; # Nginx >= 1.25.1; older Nginx: use `listen 443 ssl http2;` instead
     server_name netcheck.example.com;
 
     ssl_certificate     /etc/ssl/certs/netcheck.crt;
@@ -106,6 +114,7 @@ server {
         proxy_set_header   X-Real-IP $remote_addr;
         proxy_set_header   X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto $scheme;
+        proxy_set_header   CF-Connecting-IP "";
 
         # Traceroutes and deep MTRs can take up to 35 seconds to finish
         proxy_read_timeout 60s;
@@ -114,7 +123,7 @@ server {
 }
 ```
 
-*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1`.
+*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` (`TRUST_CF_HEADER=0`).
 
 ---
 
@@ -122,11 +131,19 @@ server {
 
 ```yaml
 http:
+  middlewares:
+    strip-cf-header:
+      headers:
+        customRequestHeaders:
+          CF-Connecting-IP: ""
+
   routers:
     netcheck-secure:
       rule: "Host(`netcheck.example.com`)"
       entryPoints:
         - websecure
+      middlewares:
+        - strip-cf-header
       service: netcheck-service
       tls:
         certResolver: letsencrypt
@@ -135,14 +152,21 @@ http:
     netcheck-service:
       loadBalancer:
         servers:
-          - url: "http://127.0.0.1:7070"
+          # Traefik in a container cannot reach the host via 127.0.0.1.
+          # Same Docker network: use the NetCheck service/container name.
+          # NetCheck on the host instead: use
+          # http://host.docker.internal:7070 and add
+          # extra_hosts: ["host.docker.internal:host-gateway"] to Traefik.
+          - url: "http://netcheck:7070"
 ```
+
+*Required Environment:* Set `TRUSTED_PROXIES` to the address NetCheck sees Traefik connect from: the Docker bridge/network CIDR (e.g. `172.16.0.0/12`, or your specific Traefik container IP/subnet), not `127.0.0.1` unless Traefik runs on the host network namespace.
 
 ---
 
 ### Apache 2.4
 
-Make sure `mod_proxy`, `mod_proxy_http`, and `mod_ssl` are enabled:
+Make sure `mod_proxy`, `mod_proxy_http`, `mod_ssl`, and `mod_headers` (for the `RequestHeader` directive below) are enabled:
 
 ```apache
 <VirtualHost *:443>
@@ -161,23 +185,24 @@ Make sure `mod_proxy`, `mod_proxy_http`, and `mod_ssl` are enabled:
 </VirtualHost>
 ```
 
+*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` (`TRUST_CF_HEADER=0`, and unset `CF-Connecting-IP` via `RequestHeader unset CF-Connecting-IP` if not behind Cloudflare).
+
 ---
 
 ## 4. Cloudflare Deployment Patterns
 
-### 4.1 Cloudflare Tunnel (`cloudflared`) — Recommended
+### 4.1 Cloudflare Tunnel (`cloudflared`) (Recommended)
 
 When using Cloudflare Tunnel, no inbound ports need to be opened on your firewall or router. The `cloudflared` daemon runs locally and establishes outbound connections to Cloudflare's edge.
 
 Because `cloudflared` proxies HTTP requests to NetCheck **locally**, the incoming TCP connection to NetCheck originates from `127.0.0.1`, `::1`, or Docker's internal bridge network (`172.16.0.0/12`), **not** from Cloudflare's public IP addresses.
 
-Cloudflare automatically passes the visitor's real IP via the `CF-Connecting-IP` header. To ensure NetCheck trusts this header and displays the visitor's connection info (rather than falling back to the server host IP), set:
+Cloudflare automatically passes the visitor's real IP via the `CF-Connecting-IP` header. By default, `TRUSTED_PROXIES` is empty (fail-closed) and `TRUST_CF_HEADER` is disabled (`0`). To trust `CF-Connecting-IP` from your `cloudflared` proxy, set **both** your specific proxy IP/subnet and `TRUST_CF_HEADER=1`:
 
 ```env
-TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
+TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
+TRUST_CF_HEADER=1
 ```
-
-*(If `TRUSTED_PROXIES` is left unset, NetCheck defaults to trusting these standard private and loopback ranges).*
 
 #### Pattern A: NetCheck behind an existing host `cloudflared`
 
@@ -190,7 +215,7 @@ services:
     container_name: netcheck
     restart: unless-stopped
     ports:
-      # Bind to 127.0.0.1 so only local processes (cloudflared) can access port 7070
+      # Proxy-only: localhost bind so only local processes (cloudflared) can access port 7070
       - "127.0.0.1:7070:7070"
     read_only: true
     security_opt:
@@ -204,9 +229,10 @@ services:
       retries: 3
       start_period: 5s
     environment:
-      - PORT=7070
-      - TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
-      - ALLOW_PRIVATE_TARGETS=0
+      # - PORT=7070
+      - TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
+      - TRUST_CF_HEADER=1
+      - TARGET_POLICY=public
       # - RATE_LIMIT_RPM=60 # Set to 0 to disable (unlimited)
       # - RATE_LIMIT_BURST=20
       # - GLOBALPING_TOKEN=your-token
@@ -241,9 +267,10 @@ services:
       retries: 3
       start_period: 5s
     environment:
-      - PORT=7070
-      - TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
-      - ALLOW_PRIVATE_TARGETS=0
+      # - PORT=7070
+      - TRUSTED_PROXIES=172.16.0.0/12
+      - TRUST_CF_HEADER=1
+      - TARGET_POLICY=public
       # - RATE_LIMIT_RPM=60 # Set to 0 to disable (unlimited)
       # - RATE_LIMIT_BURST=20
       # - GLOBALPING_TOKEN=your-token
@@ -266,12 +293,14 @@ http://netcheck:7070
 
 ### 4.2 Cloudflare CDN (Direct Public Origin with Proxied DNS)
 
-Only use this pattern if your server exposes public ports (e.g., port 443 with Nginx/Caddy) directly to the public internet, and traffic is routed through Cloudflare's public edge proxies.
+Use this pattern if your server exposes public ports (e.g., port 443) directly to the public internet and traffic is routed through Cloudflare's public edge proxies:
 
-In this setup, the direct TCP peer connecting to your server is one of Cloudflare's public edge IPs. Configure NetCheck to trust Cloudflare's published IP ranges:
+- **Behind a local reverse proxy (Nginx/Caddy/Traefik on `127.0.0.1`):** If Nginx or Caddy terminates TLS on the host and proxies to `127.0.0.1:7070`, NetCheck's direct TCP peer is your local proxy—**not** Cloudflare's edge IPs. In that case, `TRUSTED_PROXIES` must include your local proxy IP (`127.0.0.1,::1`), and your reverse proxy should restrict incoming origin traffic to Cloudflare's edge IPs before forwarding `CF-Connecting-IP`.
+- **Direct TCP / PROXY protocol from Cloudflare:** Only when Cloudflare connects directly to NetCheck's TCP peer (or via PROXY protocol) is the direct socket peer one of Cloudflare's public edge IPs. Configure NetCheck to trust Cloudflare's published IP ranges and opt in to `CF-Connecting-IP`:
 
 ```env
-TRUSTED_PROXIES=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22
+TRUSTED_PROXIES=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32
+TRUST_CF_HEADER=1
 ```
 
 Direct clients connecting outside Cloudflare will have any spoofed `CF-Connecting-IP` or `X-Forwarded-For` headers ignored.
@@ -308,8 +337,11 @@ If you prefer running without containers:
    User=netcheck
    Group=netcheck
    Environment=PORT=7070
-   Environment=ALLOW_PRIVATE_TARGETS=0
-   Environment=TRUSTED_PROXIES=127.0.0.1
+   Environment=TARGET_POLICY=public
+   # Binary binds all interfaces on PORT. Set AUTH_TOKEN if untrusted users can reach it:
+   # Environment=AUTH_TOKEN=your-random-token-here
+   # Only if behind a local reverse proxy:
+   # Environment=TRUSTED_PROXIES=127.0.0.1,::1
    ExecStart=/usr/local/bin/netcheck
    Restart=always
    RestartSec=5
@@ -334,7 +366,11 @@ If you prefer running without containers:
 
 ## 6. Upgrades & Maintenance
 
-Upgrading NetCheck v2 is completely painless because there is no database migration or disk state to preserve:
+> **Action required if behind a proxy:** `TRUSTED_PROXIES` now defaults to empty (fail-closed). If NetCheck sits behind Caddy/Nginx/Traefik/Apache/cloudflared, set `TRUSTED_PROXIES` to your proxy's IP/CIDR or forwarded client IPs are ignored (rate limiting and client-IP display will show the proxy). Behind Cloudflare Tunnel/CDN, also set `TRUST_CF_HEADER=1`. Direct/no-proxy installs: no change. Compose continues to bind `7070:7070` (all interfaces; switch to `127.0.0.1:7070:7070` behind a proxy) and now tags local builds as `netcheck:local`. `ALLOW_PRIVATE_TARGETS=1` still maps to `homelab`, but loopback/IMDS are now always blocked.
+
+Check the logs after upgrading (`docker compose logs -f`): if you see a repeating `[WARN] Forwarded headers received from untrusted peer ...` (at most every 10 minutes), you have not migrated yet — set `TRUSTED_PROXIES` to the peer address named in the warning (plus `TRUST_CF_HEADER=1` behind Cloudflare) and recreate the container; until then all clients share one rate-limit bucket. A startup `[WARN] AUTH_TOKEN unset` means anyone who can reach the instance can run probes; set `AUTH_TOKEN` if it is exposed.
+
+There is no database migration or disk state to preserve:
 
 ```bash
 # Pull the latest image and recreate the container
@@ -345,5 +381,5 @@ docker compose up -d --remove-orphans
 To verify the updated version:
 ```bash
 curl -s http://127.0.0.1:7070/api/healthz
-# Returns: {"status":"ok","version":"2.0","auth_required":false}
+# Returns: {"status":"ok","version":"2.1","auth_required":false}
 ```
