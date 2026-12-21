@@ -38,7 +38,7 @@ func TestProxyWarnThrottledRepeat(t *testing.T) {
 
 	// Untrusted loopback peer + XFF: warn once, throttled inside 10m,
 	// repeats once the interval elapses while misconfiguration persists.
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		ExtractClientIP(mk("127.0.0.1:1234"))
 	}
 	now = now.Add(9 * time.Minute)
@@ -117,7 +117,7 @@ func TestIgnoredCFHeaderWarnThrottledRepeat(t *testing.T) {
 
 	// Trusted peer + CF-Connecting-IP + TRUST_CF_HEADER unset: warn once per 10m.
 	cfWarnLast.Store(0)
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		ExtractClientIP(mkCF())
 	}
 	now = now.Add(9 * time.Minute)

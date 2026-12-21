@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,7 +47,7 @@ func getTrustedCIDRs() ([]netip.Prefix, bool) {
 		case "", "none", "off", "direct", "0", "false":
 			cidrStrs = nil
 		default:
-			for _, part := range strings.Split(trimmed, ",") {
+			for part := range strings.SplitSeq(trimmed, ",") {
 				p := strings.TrimSpace(part)
 				if p != "" {
 					cidrStrs = append(cidrStrs, p)
@@ -135,6 +136,12 @@ func bucketKeyForIP(ip string) string {
 	return addr.String()
 }
 
+// ClientBucketKey returns the normalized rate-limit / concurrency bucket key
+// for the request's client IP (masking IPv6 addresses to /64).
+func ClientBucketKey(r *http.Request) string {
+	return bucketKeyForIP(ExtractClientIP(r))
+}
+
 // ExtractClientIP returns the client IP, trusting forwarded headers only from trusted proxy peers.
 func ExtractClientIP(r *http.Request) string {
 	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -171,10 +178,10 @@ func ExtractClientIP(r *http.Request) string {
 	if xffVals := r.Header.Values("X-Forwarded-For"); len(xffVals) > 0 {
 		// First untrusted IP from the right is the client
 		var rightmost netip.Addr
-		for v := len(xffVals) - 1; v >= 0; v-- {
-			parts := strings.Split(xffVals[v], ",")
-			for i := len(parts) - 1; i >= 0; i-- {
-				ipStr := strings.TrimSpace(parts[i])
+		for _, xffVal := range slices.Backward(xffVals) {
+			parts := strings.Split(xffVal, ",")
+			for _, part := range slices.Backward(parts) {
+				ipStr := strings.TrimSpace(part)
 				addr, err := netip.ParseAddr(ipStr)
 				if err != nil {
 					// Fail-closed: stop walking left on malformed XFF entry

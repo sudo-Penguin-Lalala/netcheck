@@ -19,7 +19,7 @@ func TestRateLimit_AllowsUnderBurst(t *testing.T) {
 
 	handler := RateLimit(dummy)
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		req := httptest.NewRequest(http.MethodPost, "/api/ping", nil)
 		req.RemoteAddr = "198.51.100.10:12345"
 		rec := httptest.NewRecorder()
@@ -56,7 +56,7 @@ func TestRateLimit_Disabled_NoLimit(t *testing.T) {
 
 	handler := RateLimit(dummy)
 
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		req := httptest.NewRequest(http.MethodPost, "/api/ping", nil)
 		req.RemoteAddr = "198.51.100.99:12345"
 		rec := httptest.NewRecorder()
@@ -83,7 +83,7 @@ func TestRateLimit_BypassesStaticAndHealth(t *testing.T) {
 	const remoteAddr = "198.51.100.20:12345"
 
 	for _, path := range []string{"/healthz", "/api/healthz", "/style.css"} {
-		for i := 0; i < 10; i++ {
+		for i := range 10 {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			req.RemoteAddr = remoteAddr
 			rec := httptest.NewRecorder()
@@ -96,7 +96,7 @@ func TestRateLimit_BypassesStaticAndHealth(t *testing.T) {
 		}
 	}
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 		req.RemoteAddr = remoteAddr
 		rec := httptest.NewRecorder()

@@ -49,27 +49,37 @@ func (c *TokenAuthConfig) slot(ip string) uint32 {
 	return uint32(maphash.String(c.seed, bucketKeyForIP(ip))) & (authStrikeBuckets - 1)
 }
 
+var authNow = time.Now
+
+const maxAuthTokenLen = 4096
+
+func satInc16(v uint16) uint16 {
+	if v < 0xFFFF {
+		return v + 1
+	}
+	return v
+}
+
 // recordStrikeAndExceeds atomically records a failure and reports whether the
 // weighted strike count now exceeds the limit. Recording first (inside the
 // CAS) bounds parallel guessing: only the first maxAuthStrikesRPM failures
 // per window get 401, the rest get 429, with no check-then-record race.
 func (c *TokenAuthConfig) recordStrikeAndExceeds(ip string, nowSec int64) bool {
 	nowMin := uint32(nowSec / 60)
-	secInMin := nowSec % 60
-	if secInMin < 0 {
+	secInMin := max(nowSec%60, 0)
+	effMin, newPrev, newCurr := c.recordStrike(ip, nowMin)
+	if effMin > nowMin {
+		// Preempted goroutine from minute M finished after bucket rolled to M+1 (or clock stepped back);
+		// evaluate against the start of effMin (prevWeight = 1.0) so prior strikes are never diluted.
 		secInMin = 0
 	}
-	newPrev, newCurr := c.recordStrike(ip, nowMin)
 	prevWeight := float64(60-secInMin) / 60.0
 	return float64(newPrev)*prevWeight+float64(newCurr) > float64(maxAuthStrikesRPM)
 }
 
 func (c *TokenAuthConfig) isJailed(ip string, nowSec int64) bool {
 	nowMin := uint32(nowSec / 60)
-	secInMin := nowSec % 60
-	if secInMin < 0 {
-		secInMin = 0
-	}
+	secInMin := max(nowSec%60, 0)
 
 	old := c.strikes[c.slot(ip)].Load()
 	oldMin := uint32(old >> 32)
@@ -84,6 +94,10 @@ func (c *TokenAuthConfig) isJailed(ip string, nowSec int64) bool {
 	case oldMin+1 == nowMin:
 		effPrev = float64(oldCurr)
 		effCurr = 0
+	case oldMin > nowMin:
+		effPrev = float64(oldPrev)
+		effCurr = float64(oldCurr)
+		secInMin = 0
 	default:
 		return false
 	}
@@ -92,7 +106,7 @@ func (c *TokenAuthConfig) isJailed(ip string, nowSec int64) bool {
 	return effPrev*prevWeight+effCurr >= float64(maxAuthStrikesRPM)
 }
 
-func (c *TokenAuthConfig) recordStrike(ip string, nowMin uint32) (uint16, uint16) {
+func (c *TokenAuthConfig) recordStrike(ip string, nowMin uint32) (uint32, uint16, uint16) {
 	slot := &c.strikes[c.slot(ip)]
 	for {
 		old := slot.Load()
@@ -100,26 +114,34 @@ func (c *TokenAuthConfig) recordStrike(ip string, nowMin uint32) (uint16, uint16
 		oldPrev := uint16(old >> 16)
 		oldCurr := uint16(old)
 
+		var effMin uint32
 		var newPrev, newCurr uint16
 		switch {
 		case oldMin == nowMin:
+			effMin = oldMin
 			newPrev = oldPrev
-			if oldCurr < 0xFFFF {
-				newCurr = oldCurr + 1
-			} else {
-				newCurr = oldCurr
-			}
+			newCurr = satInc16(oldCurr)
 		case oldMin+1 == nowMin:
+			effMin = nowMin
 			newPrev = oldCurr
 			newCurr = 1
+		case nowMin+1 == oldMin:
+			effMin = oldMin
+			newPrev = satInc16(oldPrev)
+			newCurr = oldCurr
+		case oldMin > nowMin+1:
+			effMin = oldMin
+			newPrev = oldPrev
+			newCurr = satInc16(oldCurr)
 		default:
+			effMin = nowMin
 			newPrev = 0
 			newCurr = 1
 		}
 
-		next := (uint64(nowMin) << 32) | (uint64(newPrev) << 16) | uint64(newCurr)
+		next := (uint64(effMin) << 32) | (uint64(newPrev) << 16) | uint64(newCurr)
 		if slot.CompareAndSwap(old, next) {
-			return newPrev, newCurr
+			return effMin, newPrev, newCurr
 		}
 	}
 }
@@ -134,7 +156,7 @@ func TokenAuthWithConfig(cfg *TokenAuthConfig) func(http.Handler) http.Handler {
 			}
 
 			clientIP := bucketKeyForIP(ExtractClientIP(r))
-			nowSec := time.Now().Unix()
+			nowSec := authNow().Unix()
 			if cfg.isJailed(clientIP, nowSec) {
 				writeAuthRateLimited(w)
 				return
@@ -150,7 +172,7 @@ func TokenAuthWithConfig(cfg *TokenAuthConfig) func(http.Handler) http.Handler {
 				}
 			}
 
-			if validBearer {
+			if validBearer && len(provided) <= maxAuthTokenLen {
 				hProvided := sha256.Sum256([]byte(provided))
 				if subtle.ConstantTimeCompare(hProvided[:], cfg.ExpectedHash[:]) == 1 {
 					next.ServeHTTP(w, r)

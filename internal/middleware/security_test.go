@@ -121,8 +121,7 @@ func TestBodyLimit_ExceedsLimit(t *testing.T) {
 	dummy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := io.ReadAll(r.Body)
 		if err != nil {
-			var maxBytesErr *http.MaxBytesError
-			if errors.As(err, &maxBytesErr) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				http.Error(w, "payload_too_large", http.StatusRequestEntityTooLarge)
 				return
 			}
@@ -335,7 +334,7 @@ func TestTokenAuth_JailBlocksAttemptsUntilWindowDecays(t *testing.T) {
 
 	// Below the strike threshold, a valid bearer token still succeeds.
 	partialIP := "198.51.100.49:54321"
-	for i := 0; i < 14; i++ {
+	for i := range 14 {
 		req := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 		req.RemoteAddr = partialIP
 		req.Header.Set("Authorization", "Bearer invalid-attempt")
@@ -356,7 +355,7 @@ func TestTokenAuth_JailBlocksAttemptsUntilWindowDecays(t *testing.T) {
 
 	// Exhaust 15 strikes on a fresh IP to jail it.
 	attackerIP := "198.51.100.50:54321"
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		req := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 		req.RemoteAddr = attackerIP
 		req.Header.Set("Authorization", "Bearer invalid-attempt")
@@ -404,7 +403,7 @@ func TestTokenAuth_MissingHeaderIncursStrikeAndJails(t *testing.T) {
 	clientIP := "198.51.100.77:12345"
 
 	// 15 missing header requests
-	for i := 0; i < 15; i++ {
+	for i := range 15 {
 		req := httptest.NewRequest(http.MethodPost, "/api/dns", nil)
 		req.RemoteAddr = clientIP
 		rec := httptest.NewRecorder()

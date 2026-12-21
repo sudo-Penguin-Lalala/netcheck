@@ -102,7 +102,7 @@ func NewCORSConfig() *CORSConfig {
 	}
 
 	origins := make(map[string]struct{})
-	for _, item := range strings.Split(raw, ",") {
+	for item := range strings.SplitSeq(raw, ",") {
 		origin := strings.TrimSpace(item)
 		if origin == "" {
 			continue
