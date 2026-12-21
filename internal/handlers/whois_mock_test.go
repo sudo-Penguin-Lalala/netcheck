@@ -46,6 +46,8 @@ func TestWhoisHandler_Hermetic_RDAPSuccess(t *testing.T) {
 	t.Setenv("TARGET_POLICY", "unrestricted")
 
 	target := "test-hermetic-rdap-success.org"
+	whoisCache.Remove(target)
+	t.Cleanup(func() { whoisCache.Remove(target) })
 	body, _ := json.Marshal(map[string]string{"target": target})
 	req := httptest.NewRequest(http.MethodPost, "/api/whois", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -142,6 +144,8 @@ func TestWhoisHandler_Hermetic_RDAP500_FallbackToRawWHOIS(t *testing.T) {
 	defer func() { isAllowedWhoisPort = origWhoisPort }()
 
 	target := "test-hermetic-fallback-500.com"
+	whoisCache.Remove(target)
+	t.Cleanup(func() { whoisCache.Remove(target) })
 	body, _ := json.Marshal(map[string]string{"target": target})
 	req := httptest.NewRequest(http.MethodPost, "/api/whois", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -212,6 +216,8 @@ func TestWhoisHandler_Hermetic_RDAP429_FallbackToRawWHOIS(t *testing.T) {
 	defer func() { isAllowedWhoisPort = origWhoisPort }()
 
 	target := "test-hermetic-fallback-429.com"
+	whoisCache.Remove(target)
+	t.Cleanup(func() { whoisCache.Remove(target) })
 	body, _ := json.Marshal(map[string]string{"target": target})
 	req := httptest.NewRequest(http.MethodPost, "/api/whois", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

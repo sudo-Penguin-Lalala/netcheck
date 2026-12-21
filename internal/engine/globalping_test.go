@@ -14,7 +14,7 @@ import (
 )
 
 func TestGlobalpingRunMeasurement_Success(t *testing.T) {
-	var pollCount int32
+	var pollCount atomic.Int32
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -26,7 +26,7 @@ func TestGlobalpingRunMeasurement_Success(t *testing.T) {
 		}
 
 		if r.Method == http.MethodGet && r.URL.Path == "/measurements/test-mid-123" {
-			if atomic.AddInt32(&pollCount, 1) < 3 {
+			if pollCount.Add(1) < 3 {
 				w.WriteHeader(http.StatusOK)
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"id":     "test-mid-123",
@@ -80,8 +80,8 @@ func TestGlobalpingRunMeasurement_Success(t *testing.T) {
 		t.Errorf("Expected status 'finished', got %v", res["status"])
 	}
 
-	if atomic.LoadInt32(&pollCount) < 3 {
-		t.Errorf("Expected at least 3 polls, got %d", atomic.LoadInt32(&pollCount))
+	if pollCount.Load() < 3 {
+		t.Errorf("Expected at least 3 polls, got %d", pollCount.Load())
 	}
 }
 

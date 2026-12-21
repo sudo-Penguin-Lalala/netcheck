@@ -26,7 +26,10 @@ const (
 	whoisTimeout  = 8 * time.Second
 )
 
-var errRDAPNotFound = errors.New("rdap domain not found")
+var (
+	errRDAPNotFound        = errors.New("rdap domain not found")
+	errWhoisTLDRateLimited = errors.New("whois port 43 rate limit exceeded")
+)
 
 type WhoisResult struct {
 	Registrar   *string  `json:"registrar"`
@@ -37,12 +40,19 @@ type WhoisResult struct {
 }
 
 var (
-	whoisCache    = expirable.NewLRU[string, WhoisResult](256, nil, 12*time.Hour)
-	whoisNegCache = expirable.NewLRU[string, WhoisResult](256, nil, 5*time.Minute)
-	whoisGroup    singleflight.Group
-	tldLimiterLRU = expirable.NewLRU[string, *rate.Limiter](500, nil, 10*time.Minute)
-	tldLimiterMu  sync.Mutex
+	whoisCache        = expirable.NewLRU[string, WhoisResult](256, nil, 12*time.Hour)
+	whoisNegCache     = expirable.NewLRU[string, WhoisResult](256, nil, 5*time.Minute)
+	whoisGroup        singleflight.Group
+	tldLimiterLRU     = expirable.NewLRU[string, *rate.Limiter](500, nil, 10*time.Minute)
+	tldLimiterMu      sync.Mutex
+	ianaPort43Limiter = rate.NewLimiter(rate.Limit(2), 5)
+	ianaReferralCache = expirable.NewLRU[string, ianaReferralEntry](512, nil, 24*time.Hour)
 )
+
+type ianaReferralEntry struct {
+	server string
+	raw    string
+}
 
 func isRawWhoisDisabled() bool {
 	v := strings.TrimSpace(os.Getenv("DISABLE_RAW_WHOIS"))
@@ -82,6 +92,7 @@ func isNoMatchResult(res *WhoisResult) bool {
 		"object does not exist",
 		"no information available",
 		"is not registered",
+		"returned 0 objects",
 	}
 	for _, ind := range indicators {
 		if strings.Contains(lower, ind) {
@@ -194,6 +205,10 @@ func WhoisHandler(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
+		if errors.Is(err, errWhoisTLDRateLimited) {
+			JSONError(w, http.StatusTooManyRequests, "WHOIS rate limit exceeded; try again in a few seconds")
+			return
+		}
 		HandleError(w, err)
 		return
 	}
@@ -350,7 +365,10 @@ func queryRawWhois(ctx context.Context, domain string) (*WhoisResult, error) {
 
 	lim := getTLDPort43Limiter(tld)
 	if err := lim.Wait(ctx); err != nil {
-		return nil, fmt.Errorf("port 43 rate limit on TLD .%s exceeded: %w", tld, err)
+		if errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("port 43 rate limit on TLD .%s canceled: %w", tld, err)
+		}
+		return nil, fmt.Errorf("%w: port 43 rate limit on TLD .%s: %v", errWhoisTLDRateLimited, tld, err)
 	}
 
 	ianaServer := strings.TrimSpace(os.Getenv("IANA_WHOIS_SERVER"))
@@ -358,12 +376,29 @@ func queryRawWhois(ctx context.Context, domain string) (*WhoisResult, error) {
 		ianaServer = "whois.iana.org"
 	}
 
-	ianaRaw, err := sendWhoisTCP(ctx, ianaServer, tld)
-	if err != nil {
-		return nil, fmt.Errorf("iana query failed: %w", err)
+	refCacheKey := ianaServer + "\x00" + tld
+	var ianaRaw, referralServer string
+	if cachedRef, ok := ianaReferralCache.Get(refCacheKey); ok {
+		ianaRaw = cachedRef.raw
+		referralServer = cachedRef.server
+	} else {
+		if err := ianaPort43Limiter.Wait(ctx); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return nil, fmt.Errorf("iana port 43 rate limit canceled: %w", err)
+			}
+			return nil, fmt.Errorf("%w: iana port 43 rate limit: %v", errWhoisTLDRateLimited, err)
+		}
+		var err error
+		ianaRaw, err = sendWhoisTCP(ctx, ianaServer, tld)
+		if err != nil {
+			return nil, fmt.Errorf("iana query failed: %w", err)
+		}
+		referralServer = findWhoisField(ianaRaw, "refer", "whois")
+		ianaReferralCache.Add(refCacheKey, ianaReferralEntry{
+			server: referralServer,
+			raw:    engine.TruncateUTF8(ianaRaw, 16*1024),
+		})
 	}
-
-	referralServer := findWhoisField(ianaRaw, "refer", "whois")
 	serverRaw := ianaRaw
 	if referralServer != "" {
 		refRaw, err := sendWhoisTCP(ctx, referralServer, domain)
@@ -467,10 +502,10 @@ func findWhoisField(text string, keys ...string) string {
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		if idx := strings.Index(line, ":"); idx != -1 {
-			k := strings.ToLower(strings.TrimSpace(line[:idx]))
+		if before, after, ok := strings.Cut(line, ":"); ok {
+			k := strings.ToLower(strings.TrimSpace(before))
 			if _, ok := keyMap[k]; ok {
-				val := strings.TrimSpace(line[idx+1:])
+				val := strings.TrimSpace(after)
 				if val != "" {
 					return val
 				}
@@ -492,10 +527,10 @@ func parseWhoisNameservers(text string) []string {
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		if idx := strings.Index(line, ":"); idx != -1 {
-			k := strings.ToLower(strings.TrimSpace(line[:idx]))
+		if before, after, ok := strings.Cut(line, ":"); ok {
+			k := strings.ToLower(strings.TrimSpace(before))
 			if _, ok := targetKeys[k]; ok {
-				fields := strings.Fields(line[idx+1:])
+				fields := strings.Fields(after)
 				if len(fields) > 0 {
 					ns := strings.ToLower(strings.TrimSuffix(fields[0], "."))
 					if _, exists := seen[ns]; !exists && isValidHostOrIP(ns) {

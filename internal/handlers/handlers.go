@@ -14,9 +14,48 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sudo-Penguin-Lalala/netcheck/internal/engine"
+	"github.com/sudo-Penguin-Lalala/netcheck/internal/middleware"
 )
+
+const maxConcurrentRemotePerClient = 2
+
+var (
+	remoteInFlightMu sync.Mutex
+	remoteInFlight   = make(map[string]int)
+)
+
+func runRemoteMeasurement(r *http.Request, payload any) ([]byte, error) {
+	key := ""
+	if r != nil {
+		key = middleware.ClientBucketKey(r)
+	}
+	if key != "" {
+		remoteInFlightMu.Lock()
+		if remoteInFlight[key] >= maxConcurrentRemotePerClient {
+			remoteInFlightMu.Unlock()
+			return nil, &engine.GlobalpingError{
+				StatusCode: http.StatusTooManyRequests,
+				Code:       "rate_limited",
+				Message:    "per-client concurrent probe limit exceeded",
+			}
+		}
+		remoteInFlight[key]++
+		remoteInFlightMu.Unlock()
+		defer func() {
+			remoteInFlightMu.Lock()
+			if remoteInFlight[key] <= 1 {
+				delete(remoteInFlight, key)
+			} else {
+				remoteInFlight[key]--
+			}
+			remoteInFlightMu.Unlock()
+		}()
+	}
+	return engine.RunMeasurement(r.Context(), payload)
+}
 
 var statusToCode = map[int]string{
 	http.StatusBadRequest:            "bad_input",
@@ -41,8 +80,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			JSONError(w, http.StatusRequestEntityTooLarge, "Request body exceeds allowed size limit")
 			return false
 		}
@@ -72,8 +110,7 @@ func JSONError(w http.ResponseWriter, status int, msg string) {
 var ErrInvalidTarget = errors.New("invalid target: must be a valid IPv4, IPv6, or FQDN")
 
 func HandleError(w http.ResponseWriter, err error) {
-	var gpErr *engine.GlobalpingError
-	if errors.As(err, &gpErr) {
+	if gpErr, ok := errors.AsType[*engine.GlobalpingError](err); ok {
 		// Never forward upstream message verbatim: it can echo target/query secrets.
 		log.Printf("[WARN] Globalping error %d %s: %s", gpErr.StatusCode, gpErr.Code, sanitizeLogMessage(gpErr.Message))
 		status, code, msg := gpErr.StatusCode, gpErr.Code, "Upstream probe failed"
@@ -113,14 +150,12 @@ func HandleError(w http.ResponseWriter, err error) {
 		return
 	}
 
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		JSONError(w, http.StatusBadGateway, "DNS resolution failed for target")
 		return
 	}
 
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
 		if !errors.Is(err, context.Canceled) {
 			log.Printf("[ERROR] Upstream network error: %s", sanitizeLogMessage(err.Error()))
 		}
@@ -128,8 +163,7 @@ func HandleError(w http.ResponseWriter, err error) {
 		return
 	}
 
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if _, ok := errors.AsType[*url.Error](err); ok {
 		if !errors.Is(err, context.Canceled) {
 			log.Printf("[ERROR] Upstream URL error: %s", sanitizeLogMessage(err.Error()))
 		}

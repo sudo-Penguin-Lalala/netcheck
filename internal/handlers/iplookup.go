@@ -116,7 +116,7 @@ func redactRefererValue(v string) string {
 		if semi := strings.Index(seg, ";"); semi != -1 {
 			base, params := seg[:semi], seg[semi+1:]
 			kept := make([]string, 0, 2)
-			for _, param := range strings.Split(params, ";") {
+			for param := range strings.SplitSeq(params, ";") {
 				if k, _, ok := strings.Cut(param, "="); ok && segmentHasSecretKeyword(k) {
 					param = k + "=REDACTED"
 				}
@@ -321,7 +321,10 @@ func fetchIPInfo(ctx context.Context, clientIP string, isSelfCheck bool) map[str
 					ipLookupCache.Add(clientIP, out)
 					return out, nil
 				}
-				if allowBreakerTrip {
+				msg, _ := data["message"].(string)
+				msgLower := strings.ToLower(msg)
+				isInputRejection := strings.Contains(msgLower, "reserved") || strings.Contains(msgLower, "invalid")
+				if allowBreakerTrip && !isInputRejection {
 					recordPrimaryFailure()
 				}
 			} else if allowBreakerTrip {

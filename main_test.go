@@ -109,7 +109,7 @@ func TestEndToEnd_HealthCheck_BypassesAuthAndRateLimit(t *testing.T) {
 
 	handler := getTestHandler(t)
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		req := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -164,7 +164,7 @@ func TestEndToEnd_AuthProtectionPipeline(t *testing.T) {
 func TestEndToEnd_BodyLimitEnforcement(t *testing.T) {
 	handler := getTestHandler(t)
 
-	oversizedBody := []byte(`{"host":"` + strings.Repeat("a", (1<<20)+1024) + `"}`)
+	oversizedBody := []byte(`{"host":"` + strings.Repeat("a", (64<<10)+1024) + `"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/ping", bytes.NewReader(oversizedBody))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -172,7 +172,7 @@ func TestEndToEnd_BodyLimitEnforcement(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("Expected 413 Payload Too Large on >1MB body, got %d", rec.Code)
+		t.Fatalf("Expected 413 Payload Too Large on >64KB body, got %d", rec.Code)
 	}
 
 	var errResp map[string]string
@@ -191,7 +191,7 @@ func TestEndToEnd_RateLimitEnforcement(t *testing.T) {
 
 	clientIP := "198.51.100.77:4321"
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		req := httptest.NewRequest(http.MethodGet, "/api/headers", nil)
 		req.RemoteAddr = clientIP
 		rec := httptest.NewRecorder()

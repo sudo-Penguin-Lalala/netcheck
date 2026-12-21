@@ -37,6 +37,7 @@ var (
 	classEV4       = netip.MustParsePrefix("240.0.0.0/4")
 	thisNetworkV4  = netip.MustParsePrefix("0.0.0.0/8")
 	docV6          = netip.MustParsePrefix("2001:db8::/32")
+	docV6RFC9637   = netip.MustParsePrefix("3fff::/20")
 	discardV6      = netip.MustParsePrefix("100::/64")
 	siitV6         = netip.MustParsePrefix("::ffff:0:0:0/96")
 	benchmarkingV6 = netip.MustParsePrefix("2001:2::/48")
@@ -182,7 +183,7 @@ func checkTransitionV6(addr netip.Addr, policy TargetPolicy) bool {
 
 	// IPv4-compatible IPv6
 	isV4Compat := true
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		if b[i] != 0 {
 			isV4Compat = false
 			break
@@ -312,6 +313,7 @@ func IsRestrictedIPWithPolicy(addr netip.Addr, policy TargetPolicy) bool {
 	}
 
 	return docV6.Contains(addr) ||
+		docV6RFC9637.Contains(addr) ||
 		discardV6.Contains(addr) ||
 		awsIMDSv2.Contains(addr) ||
 		siteLocalV6.Contains(addr) ||
@@ -395,6 +397,9 @@ func SSRFDialContext(ctx context.Context, network, address string) (net.Conn, er
 	return SSRFDialContextWithPolicy(ctx, network, address, GetTargetPolicy())
 }
 
+// lookupNetIP is a package-private test seam for hermetic DNS resolution tests.
+var lookupNetIP = net.DefaultResolver.LookupNetIP
+
 func SSRFDialContextWithPolicy(ctx context.Context, network, address string, policy TargetPolicy) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -422,7 +427,7 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 		if policy == PolicyPublic && IsInternalHostname(host) {
 			return nil, ErrRestrictedIP
 		}
-		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		addrs, err := lookupNetIP(ctx, "ip", host)
 		if err != nil {
 			return nil, fmt.Errorf("dns resolution failed for %q: %w", host, err)
 		}
@@ -460,14 +465,12 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 	if len(filtered) == 0 {
 		return nil, fmt.Errorf("no matching IP family for network %q", network)
 	}
-	if len(filtered) > 8 {
-		filtered = filtered[:8]
-	}
 	if len(filtered) == 1 {
 		return dialer.DialContext(ctx, network, net.JoinHostPort(filtered[0].String(), port))
 	}
 
 	// Dual-stack Happy Eyeballs style race so a blackholed family does not stall the whole budget.
+	// Split by family before capping so >=8 records of one family never evict the fallback family.
 	var primaries, fallbacks []netip.Addr
 	firstIsV4 := filtered[0].Is4()
 	for _, ip := range filtered {
@@ -476,6 +479,16 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 		} else {
 			fallbacks = append(fallbacks, ip)
 		}
+	}
+	if len(fallbacks) > 0 {
+		if len(primaries) > 4 {
+			primaries = primaries[:4]
+		}
+		if len(fallbacks) > 4 {
+			fallbacks = fallbacks[:4]
+		}
+	} else if len(primaries) > 8 {
+		primaries = primaries[:8]
 	}
 	if len(fallbacks) == 0 {
 		var lastErr error
@@ -535,12 +548,12 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 	}()
 
 	var firstErr error
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		res := <-ch
 		if res.err == nil && res.conn != nil {
 			cancel()
 			go func(remaining int) {
-				for j := 0; j < remaining; j++ {
+				for range remaining {
 					if r := <-ch; r.conn != nil {
 						r.conn.Close()
 					}

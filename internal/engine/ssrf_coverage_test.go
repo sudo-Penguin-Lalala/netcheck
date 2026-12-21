@@ -174,14 +174,26 @@ func TestSSRF_IsRestrictedIPWithPolicy_Branches(t *testing.T) {
 			t.Error("IPv4-compat private must be allowed in homelab")
 		}
 
-		// ISATAP
-		isatapLoopback := netip.MustParseAddr("fe80::0:5efe:127.0.0.1")
+		// ISATAP (use non-link-local prefixes so checkTransitionV6 ISATAP branch runs)
+		isatapLoopback := netip.MustParseAddr("fd00::0:5efe:127.0.0.1")
 		if !IsRestrictedIPWithPolicy(isatapLoopback, PolicyHomelab) {
 			t.Error("ISATAP loopback must be restricted in homelab")
+		}
+		isatapIMDS := netip.MustParseAddr("2001:4860::200:5efe:169.254.169.254")
+		if !IsRestrictedIPWithPolicy(isatapIMDS, PolicyHomelab) {
+			t.Error("ISATAP IMDS must be restricted in homelab")
 		}
 		isatapPrivate := netip.MustParseAddr("fd00::200:5efe:10.0.0.1")
 		if IsRestrictedIPWithPolicy(isatapPrivate, PolicyHomelab) {
 			t.Error("ISATAP ULA private must be allowed in homelab")
+		}
+		isatapPublicPrivate := netip.MustParseAddr("2001:4860::200:5efe:10.0.0.1")
+		if !IsRestrictedIPWithPolicy(isatapPublicPrivate, PolicyPublic) {
+			t.Error("ISATAP private must be restricted in public policy")
+		}
+		// RFC 9637 documentation prefix 3fff::/20
+		if !IsRestrictedIPWithPolicy(netip.MustParseAddr("3fff::1"), PolicyPublic) {
+			t.Error("RFC 9637 3fff::1 must be restricted in public policy")
 		}
 
 		// 6to4
@@ -349,6 +361,17 @@ func TestSSRF_IsSafeTarget(t *testing.T) {
 		t.Errorf("IsSafeTarget(1.1.1.1) expected nil, got %v", err)
 	}
 
+	origLookup := lookupNetIP
+	lookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		switch host {
+		case "localhost":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		default:
+			return nil, errors.New("no such host")
+		}
+	}
+	t.Cleanup(func() { lookupNetIP = origLookup })
+
 	// Resolution restriction on loopback
 	if err := IsSafeTarget(ctx, "localhost"); err == nil {
 		t.Error("IsSafeTarget(localhost) expected error, got nil")
@@ -361,6 +384,17 @@ func TestSSRF_IsSafeTarget(t *testing.T) {
 }
 
 func TestSSRF_SSRFDialContext(t *testing.T) {
+	origLookup := lookupNetIP
+	lookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		switch host {
+		case "localhost":
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		default:
+			return nil, errors.New("no such host")
+		}
+	}
+	t.Cleanup(func() { lookupNetIP = origLookup })
+
 	ctx := context.Background()
 
 	// Invalid target without port

@@ -306,6 +306,12 @@ func TestIsSafeTarget_InternalHostnames_PolicyPublicVsHomelab(t *testing.T) {
 		}
 	}
 
+	origLookup := lookupNetIP
+	lookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		return nil, errors.New("no such host")
+	}
+	t.Cleanup(func() { lookupNetIP = origLookup })
+
 	t.Setenv("TARGET_POLICY", "homelab")
 	if err := IsSafeTarget(ctx, "nonexistent-homelab-host-xyz.lan"); errors.Is(err, ErrRestrictedIP) {
 		t.Errorf("PolicyHomelab must not block .lan via IsInternalHostname, got ErrRestrictedIP: %v", err)

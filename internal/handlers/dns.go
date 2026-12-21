@@ -403,8 +403,8 @@ func setEdns0(msg *dns.Msg, size uint16, do bool) {
 
 func parseArpaPrefix(fqdn string) (netip.Prefix, bool) {
 	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(fqdn), "."))
-	if strings.HasSuffix(lower, ".in-addr.arpa") {
-		prefix := strings.TrimSuffix(lower, ".in-addr.arpa")
+	if before, ok := strings.CutSuffix(lower, ".in-addr.arpa"); ok {
+		prefix := before
 		parts := strings.Split(prefix, ".")
 		if len(parts) >= 1 && len(parts) <= 4 {
 			var octets [4]byte
@@ -426,8 +426,8 @@ func parseArpaPrefix(fqdn string) (netip.Prefix, bool) {
 			return netip.PrefixFrom(netip.AddrFrom4(octets), len(parts)*8), true
 		}
 	}
-	if strings.HasSuffix(lower, ".ip6.arpa") {
-		prefix := strings.TrimSuffix(lower, ".ip6.arpa")
+	if before, ok := strings.CutSuffix(lower, ".ip6.arpa"); ok {
+		prefix := before
 		parts := strings.Split(prefix, ".")
 		if len(parts) >= 1 && len(parts) <= 32 {
 			var b [16]byte

@@ -99,7 +99,7 @@ func PortHandler(w http.ResponseWriter, r *http.Request) {
 			payload["locations"] = locs
 		}
 
-		resBytes, err := engine.RunMeasurement(r.Context(), payload)
+		resBytes, err := runRemoteMeasurement(r, payload)
 		if err != nil {
 			HandleError(w, err)
 			return
@@ -188,6 +188,9 @@ func resolveAndCheckPortTarget(ctx context.Context, target string) (string, erro
 		}
 		clean := addr.WithZone("").Unmap()
 		isLocal := isPrivateNetworkAddr(clean) || clean.IsLoopback() || clean.IsLinkLocalUnicast()
+		if policy == engine.PolicyHomelab && !isLocal && engine.IsRestrictedIPWithPolicy(clean, engine.PolicyPublic) {
+			return false, engine.ErrRestrictedIP
+		}
 		return isLocal, nil
 	}
 
@@ -334,7 +337,7 @@ func SslHandler(w http.ResponseWriter, r *http.Request) {
 		payload["locations"] = locs
 	}
 
-	resBytes, err := engine.RunMeasurement(r.Context(), payload)
+	resBytes, err := runRemoteMeasurement(r, payload)
 	if err != nil {
 		HandleError(w, err)
 		return
@@ -401,12 +404,12 @@ func SslHandler(w http.ResponseWriter, r *http.Request) {
 
 	sanList := []string{}
 	if tlsData.Subject.Alt != "" {
-		for _, token := range strings.Split(tlsData.Subject.Alt, ",") {
+		for token := range strings.SplitSeq(tlsData.Subject.Alt, ",") {
 			t := strings.TrimSpace(token)
-			if strings.HasPrefix(t, "DNS:") {
-				sanList = append(sanList, t[4:])
-			} else if strings.HasPrefix(t, "IP Address:") {
-				sanList = append(sanList, strings.TrimSpace(t[11:]))
+			if dnsName, ok := strings.CutPrefix(t, "DNS:"); ok {
+				sanList = append(sanList, dnsName)
+			} else if ipAddr, ok := strings.CutPrefix(t, "IP Address:"); ok {
+				sanList = append(sanList, strings.TrimSpace(ipAddr))
 			} else if t != "" {
 				sanList = append(sanList, t)
 			}
@@ -536,7 +539,7 @@ func HttpHandler(w http.ResponseWriter, r *http.Request) {
 		payload["locations"] = locs
 	}
 
-	resBytes, err := engine.RunMeasurement(r.Context(), payload)
+	resBytes, err := runRemoteMeasurement(r, payload)
 	if err != nil {
 		HandleError(w, err)
 		return

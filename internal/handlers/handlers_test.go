@@ -264,26 +264,29 @@ func TestIsValidDNSName_Vs_IsValidHostname(t *testing.T) {
 }
 
 func TestNonDNSHandlers_StillRejectUnderscore(t *testing.T) {
-	payload := `{"host":"_dmarc.example.com","target":"_dmarc.example.com","port":443}`
 	endpoints := []struct {
 		name    string
 		handler http.HandlerFunc
 		path    string
+		payload string
 	}{
-		{"Ping", PingHandler, "/api/ping"},
-		{"Ssl", SslHandler, "/api/ssl"},
-		{"Http", HttpHandler, "/api/http"},
-		{"Port", PortHandler, "/api/port"},
-		{"Whois", WhoisHandler, "/api/whois"},
+		{"Ping", PingHandler, "/api/ping", `{"host":"_dmarc.example.com"}`},
+		{"Ssl", SslHandler, "/api/ssl", `{"host":"_dmarc.example.com","port":443}`},
+		{"Http", HttpHandler, "/api/http", `{"url":"https://_dmarc.example.com/"}`},
+		{"Port", PortHandler, "/api/port", `{"host":"_dmarc.example.com","port":443}`},
+		{"Whois", WhoisHandler, "/api/whois", `{"target":"_dmarc.example.com"}`},
 	}
 	for _, ep := range endpoints {
 		t.Run(ep.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(payload))
+			req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.payload))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			ep.handler(rec, req)
 			if rec.Code != http.StatusBadRequest {
 				t.Errorf("%s accepted underscore hostname, got %d: %s", ep.name, rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "Invalid JSON request body") {
+				t.Errorf("%s failed JSON decode instead of hostname validation: %s", ep.name, rec.Body.String())
 			}
 		})
 	}

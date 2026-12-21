@@ -18,7 +18,7 @@ func TestPrimaryCircuitBreaker_StateTransitions(t *testing.T) {
 		t.Fatal("expected primary circuit to be open initially")
 	}
 
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		recordPrimaryFailure()
 		if !isPrimaryOpen() {
 			t.Fatalf("circuit tripped prematurely at failure count %d", i+1)
@@ -69,22 +69,22 @@ func TestPrimaryCircuitBreaker_ConcurrentRaces(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(workers * 3)
 
-	for i := 0; i < workers; i++ {
+	for range workers {
 		go func() {
 			defer wg.Done()
-			for j := 0; j < iterations; j++ {
+			for range iterations {
 				recordPrimaryFailure()
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			for j := 0; j < iterations; j++ {
+			for range iterations {
 				recordPrimarySuccess()
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			for j := 0; j < iterations; j++ {
+			for range iterations {
 				_ = isPrimaryOpen()
 			}
 		}()

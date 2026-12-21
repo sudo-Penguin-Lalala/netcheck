@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/netip"
 	"testing"
 )
@@ -45,9 +47,9 @@ func TestParseLooseIPv4_And_SSRF(t *testing.T) {
 				t.Errorf("IsRestrictedIP(%s) = %v; want %v", tc.input, got, tc.restricted)
 			}
 
-			_, err := SSRFDialContext(context.Background(), "tcp", tc.input+":80")
-			if err == nil {
-				t.Errorf("SSRFDialContext failed to block restricted evasive target %q", tc.input)
+			_, err := SSRFDialContext(context.Background(), "tcp", net.JoinHostPort(tc.input, "80"))
+			if !errors.Is(err, ErrRestrictedIP) {
+				t.Errorf("SSRFDialContext(%q) = %v; want ErrRestrictedIP", tc.input, err)
 			}
 		})
 	}

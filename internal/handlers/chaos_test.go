@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -342,13 +343,14 @@ func TestChaos_BodyLimitBomb(t *testing.T) {
 }
 
 func TestChaos_RateLimitExhaustion(t *testing.T) {
+	middleware.ResetRateLimitersForTest()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/test", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	handler := middleware.RateLimit(mux)
 
-	for i := 0; i < 2000; i++ {
+	for i := range 2000 {
 		ip := fmt.Sprintf("198.51.%d.%d", (i/256)%256, i%256)
 		req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
 		req.RemoteAddr = ip + ":12345"
@@ -417,7 +419,7 @@ func TestChaos_HighConcurrencySlamming(t *testing.T) {
 
 	start := make(chan struct{})
 
-	for i := 0; i < concurrentRequests; i++ {
+	for i := range concurrentRequests {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
@@ -457,25 +459,29 @@ func TestChaos_HighConcurrencySlamming(t *testing.T) {
 }
 
 func TestChaos_PrematureClientDisconnection(t *testing.T) {
-	whoisTarget := "chaos-disconnect-target.com"
-	whoisCache.Add(whoisTarget, WhoisResult{Raw: "mocked"})
-	defer whoisCache.Remove(whoisTarget)
+	t.Setenv("TARGET_POLICY", "public")
+	origLookup := dnsResolverLookupNetIP
+	dnsResolverLookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	t.Cleanup(func() { dnsResolverLookupNetIP = origLookup })
 
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
 			time.Sleep(time.Duration(i*50) * time.Microsecond)
 			cancel()
 		}()
 
-		req := httptest.NewRequest(http.MethodPost, "/api/whois", bytes.NewReader([]byte(`{"target":"`+whoisTarget+`"}`)))
+		req := httptest.NewRequest(http.MethodPost, "/api/dns", bytes.NewReader([]byte(`{"host":"example.com","type":"A","server":"resolver.example.com:53"}`)))
 		req.Header.Set("Content-Type", "application/json")
 		req = req.WithContext(ctx)
 		rec := httptest.NewRecorder()
 
 		done := make(chan struct{})
 		go func() {
-			WhoisHandler(rec, req)
+			DnsHandler(rec, req)
 			close(done)
 		}()
 

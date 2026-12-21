@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -42,6 +43,19 @@ func FuzzValidateResolverSecurity(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, s string) {
+		orig := dnsResolverLookupNetIP
+		dnsResolverLookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+			switch host {
+			case "dns.google":
+				return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+			case "one.one.one.one":
+				return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+			default:
+				return nil, errors.New("no such host")
+			}
+		}
+		defer func() { dnsResolverLookupNetIP = orig }()
+
 		ctx := context.Background()
 		normalized := normalizeResolver(s)
 		resolved, err := validateResolverSecurity(ctx, normalized)

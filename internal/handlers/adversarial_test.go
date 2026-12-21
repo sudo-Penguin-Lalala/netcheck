@@ -106,18 +106,24 @@ func TestVector3_RateLimiterProxySpoofingRejection(t *testing.T) {
 }
 
 func TestVector4_Globalping502HTML_NoPanic(t *testing.T) {
+	var hits int
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write([]byte("<html><body><h1>502 Bad Gateway</h1><p>Cloudflare outage</p></body></html>"))
 	}))
 	defer ts.Close()
 
+	t.Setenv("TARGET_POLICY", "unrestricted")
 	t.Setenv("GLOBALPING_API", ts.URL)
 
 	_, err := engine.SubmitMeasurement(context.Background(), map[string]string{"type": "ping", "target": "1.1.1.1"})
 	if err == nil {
 		t.Fatal("Expected error from 502 upstream, got nil")
+	}
+	if hits != 1 {
+		t.Fatalf("Expected mock 502 server to receive 1 request, got %d", hits)
 	}
 
 	var gpErr *engine.GlobalpingError
@@ -126,5 +132,8 @@ func TestVector4_Globalping502HTML_NoPanic(t *testing.T) {
 	}
 	if gpErr.StatusCode != http.StatusBadGateway {
 		t.Errorf("Expected status 502, got %d", gpErr.StatusCode)
+	}
+	if gpErr.Message != "Globalping error (HTTP 502)" {
+		t.Errorf("Expected HTTP 502 upstream message, got %q", gpErr.Message)
 	}
 }

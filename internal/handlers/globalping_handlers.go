@@ -47,7 +47,7 @@ func PingHandler(w http.ResponseWriter, r *http.Request) {
 		payload["locations"] = locs
 	}
 
-	resBytes, err := engine.RunMeasurement(r.Context(), payload)
+	resBytes, err := runRemoteMeasurement(r, payload)
 	if err != nil {
 		HandleError(w, err)
 		return
@@ -152,7 +152,7 @@ func TracerouteHandler(w http.ResponseWriter, r *http.Request) {
 		payload["locations"] = locs
 	}
 
-	resBytes, err := engine.RunMeasurement(r.Context(), payload)
+	resBytes, err := runRemoteMeasurement(r, payload)
 	if err != nil {
 		HandleError(w, err)
 		return
@@ -249,7 +249,7 @@ func MtrHandler(w http.ResponseWriter, r *http.Request) {
 		payload["locations"] = locs
 	}
 
-	resBytes, err := engine.RunMeasurement(r.Context(), payload)
+	resBytes, err := runRemoteMeasurement(r, payload)
 	if err != nil {
 		HandleError(w, err)
 		return

@@ -25,16 +25,25 @@ import (
 )
 
 func TestDnsHandler_RFC8900_TruncatedFallback(t *testing.T) {
-	uConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
-	if err != nil {
-		t.Fatalf("Failed to listen UDP: %v", err)
-	}
-	port := uConn.LocalAddr().(*net.UDPAddr).Port
-
-	tListener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
-	if err != nil {
+	var uConn *net.UDPConn
+	var tListener *net.TCPListener
+	var port int
+	var err error
+	for range 10 {
+		uConn, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+		if err != nil {
+			continue
+		}
+		port = uConn.LocalAddr().(*net.UDPAddr).Port
+		tListener, err = net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
+		if err == nil {
+			break
+		}
 		uConn.Close()
-		t.Fatalf("Failed to listen TCP on same port %d: %v", port, err)
+		uConn = nil
+	}
+	if uConn == nil || tListener == nil {
+		t.Fatalf("Failed to bind matching UDP+TCP loopback port after retries: %v", err)
 	}
 
 	var udpQueries, tcpQueries atomic.Int32
@@ -303,10 +312,8 @@ func TestExchangeDNS_DoT_MockServer_SNIAndRaceFree(t *testing.T) {
 	isDoTResolverPort = func(p string) bool { return p == portStr }
 
 	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 6 {
+		wg.Go(func() {
 			m := dns.NewMsg("example.com.", dns.TypeA)
 			m.RecursionDesired = true
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -320,7 +327,7 @@ func TestExchangeDNS_DoT_MockServer_SNIAndRaceFree(t *testing.T) {
 			if resp == nil || len(resp.Answer) != 1 {
 				t.Errorf("expected 1 DoT answer, got %+v", resp)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 

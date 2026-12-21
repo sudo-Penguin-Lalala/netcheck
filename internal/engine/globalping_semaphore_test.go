@@ -31,14 +31,14 @@ func TestRunMeasurement_SemaphoreCap(t *testing.T) {
 	t.Setenv("TARGET_POLICY", "unrestricted") // loopback mock
 
 	errs := make(chan error, 7)
-	for i := 0; i < 7; i++ {
+	for range 7 {
 		go func() {
 			_, err := RunMeasurement(context.Background(), map[string]any{"target": "1.1.1.1", "type": "ping"})
 			errs <- err
 		}()
 	}
 
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		select {
 		case <-entered:
 		case <-time.After(5 * time.Second):
@@ -57,7 +57,7 @@ func TestRunMeasurement_SemaphoreCap(t *testing.T) {
 	}
 
 	once.Do(func() { close(release) })
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		if err := <-errs; err != nil {
 			t.Fatalf("admitted measurement failed: %v", err)
 		}

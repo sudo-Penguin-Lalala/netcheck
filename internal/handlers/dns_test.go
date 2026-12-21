@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -327,6 +328,11 @@ func TestValidateResolverWithSNI(t *testing.T) {
 
 func TestDnsAndRdnsHandler_SanitizesResolverValidationError(t *testing.T) {
 	t.Setenv("TARGET_POLICY", "public")
+	orig := dnsResolverLookupNetIP
+	dnsResolverLookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		return nil, errors.New("lookup " + host + ": no such host")
+	}
+	t.Cleanup(func() { dnsResolverLookupNetIP = orig })
 
 	t.Run("DnsHandler_UnresolvableServer", func(t *testing.T) {
 		body := []byte(`{"host":"example.com","type":"A","server":"nonexistent-resolver-xyz.invalid:53"}`)
@@ -467,6 +473,12 @@ func TestValidateResolverWithSNI_InternalHostnames_PolicyPublicVsHomelab(t *test
 			t.Errorf("PolicyPublic: validateResolverWithSNI(%q) err = %v, want ErrRestrictedIP", srv, err)
 		}
 	}
+
+	orig := dnsResolverLookupNetIP
+	dnsResolverLookupNetIP = func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		return nil, errors.New("no such host")
+	}
+	t.Cleanup(func() { dnsResolverLookupNetIP = orig })
 
 	t.Setenv("TARGET_POLICY", "homelab")
 	_, _, err := validateResolverWithSNI(ctx, "nonexistent-homelab-dns.lan:53")
