@@ -11,7 +11,7 @@
 <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">
 <script src="/init.js?v=40"></script>
-<link rel="stylesheet" href="/style.css?v=40">
+<link rel="stylesheet" href="/style.css?v=43">
 </head>
 <body class="preload">
 <a class="skip-link" href="#main">Skip to main content</a>
@@ -62,10 +62,10 @@
         <span class="ip-summary" data-ip-summary></span>
       </div>
       <div class="card-actions">
-        <button type="button" class="copy-btn ip-summary-copy" data-copy-target="ipv4" aria-label="Copy IPv4" disabled>Copy IP</button>
+        <button type="button" class="copy-btn ip-summary-copy" data-copy-target="ipv4" aria-label="Copy IP" disabled>Copy</button>
         <button type="button" class="collapse-btn" data-collapsible-card="ip-card" aria-expanded="false" aria-label="Collapse or Expand connection card">
-          <span class="collapse-label-expanded">Collapse [-]</span>
-          <span class="collapse-label-collapsed">Expand [+]</span>
+          <span class="collapse-label-expanded">[-]</span>
+          <span class="collapse-label-collapsed">[+]</span>
         </button>
       </div>
     </header>
@@ -325,8 +325,8 @@
       <h2 id="result-title" data-result-title>&gt; Diagnostics output</h2>
       <div class="card-actions">
         <button type="button" class="copy-btn ghost-rerun" data-rerun-result aria-label="Rerun last probe"><span>Rerun</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path></svg></button>
-        <button type="button" class="copy-btn" data-share-result aria-label="Share URL: copy shareable link">Share URL</button>
-        <button type="button" class="copy-btn copy-all" data-copy-result aria-label="Copy Raw Output to clipboard">Copy Raw Output</button>
+        <button type="button" class="copy-btn" data-share-result aria-label="Share URL: copy shareable link">Share</button>
+        <button type="button" class="copy-btn copy-all" data-copy-result aria-label="Copy Raw Output to clipboard">Copy raw</button>
       </div>
     </header>
     <div class="result-body" data-result-body aria-live="polite"></div>
@@ -338,8 +338,8 @@
       <h2 id="history-title">&gt; History</h2>
       <div class="card-actions">
         <button type="button" class="collapse-btn" data-collapsible-card="history-card" aria-expanded="true" aria-label="Collapse or Expand history list">
-          <span class="collapse-label-expanded">Collapse [-]</span>
-          <span class="collapse-label-collapsed">Expand [+]</span>
+          <span class="collapse-label-expanded">[-]</span>
+          <span class="collapse-label-collapsed">[+]</span>
         </button>
         <button type="button" class="ghost-btn" data-history-clear>Clear</button>
       </div>

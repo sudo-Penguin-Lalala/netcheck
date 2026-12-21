@@ -447,12 +447,12 @@ html[data-theme="light"] .theme-icon-sun {
   border: 1px solid var(--accent-soft);
 }
 html[data-ip-collapsed="true"] .ip-card,
-.ip-card[data-collapsed="true"] {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] {
   grid-template-rows: auto 0fr;
   padding-block-end: 0;
 }
 html[data-ip-collapsed="true"] .ip-card .card-head,
-.ip-card[data-collapsed="true"] .card-head {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .card-head {
   border-block-end-color: transparent;
 }
 .ip-summary,
@@ -460,7 +460,7 @@ html[data-ip-collapsed="true"] .ip-card .card-head,
   display: none;
 }
 html[data-ip-collapsed="true"] .ip-card .ip-summary,
-.ip-card[data-collapsed="true"] .ip-summary {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .ip-summary {
   display: inline;
   font-size: 0.8rem;
   color: var(--text);
@@ -470,11 +470,11 @@ html[data-ip-collapsed="true"] .ip-card .ip-summary,
   min-inline-size: 0;
 }
 html[data-ip-collapsed="true"] .ip-card .ip-summary-copy,
-.ip-card[data-collapsed="true"] .ip-summary-copy {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .ip-summary-copy {
   display: inline-flex;
 }
 html[data-ip-collapsed="true"] .ip-card .card-status[data-state="ok"],
-.ip-card[data-collapsed="true"] .card-status[data-state="ok"] {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .card-status[data-state="ok"] {
   display: none;
 }
 .ip-summary-copy:disabled {
@@ -493,7 +493,7 @@ html[data-ip-collapsed="true"] .ip-card .card-status[data-state="ok"],
   transition: opacity 200ms ease-out;
 }
 html[data-ip-collapsed="true"] .ip-card .ip-grid,
-.ip-card[data-collapsed="true"] .ip-grid {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .ip-grid {
   opacity: 0;
   overflow: hidden;
   padding-block: 0;
@@ -1112,11 +1112,11 @@ html[data-history-collapsed="true"] .history-section,
 .collapse-label-expanded { display: inline; }
 
 html[data-ip-collapsed="true"] .ip-card .collapse-label-expanded,
-.ip-card[data-collapsed="true"] .collapse-label-expanded {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .collapse-label-expanded {
   display: none;
 }
 html[data-ip-collapsed="true"] .ip-card .collapse-label-collapsed,
-.ip-card[data-collapsed="true"] .collapse-label-collapsed {
+html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .collapse-label-collapsed {
   display: inline;
 }
 
@@ -1418,7 +1418,7 @@ kbd {
   }
   html[data-ip-collapsed="true"] .ip-card .collapse-btn .collapse-label-collapsed,
   html[data-history-collapsed="true"] .history-section .collapse-btn .collapse-label-collapsed,
-  .ip-card[data-collapsed="true"] .collapse-btn .collapse-label-collapsed,
+  html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .collapse-btn .collapse-label-collapsed,
   .history-section[data-collapsed="true"] .collapse-btn .collapse-label-collapsed,
   .collapse-btn .collapse-label-expanded,
   .collapse-btn .collapse-label-collapsed {
@@ -1428,7 +1428,7 @@ kbd {
     content: "[-]";
   }
   html[data-ip-collapsed="true"] .collapse-btn[data-collapsible-card="ip-card"]::before,
-  .ip-card[data-collapsed="true"] .collapse-btn::before,
+  html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .collapse-btn::before,
   html[data-history-collapsed="true"] .collapse-btn[data-collapsible-card="history-card"]::before,
   .history-section[data-collapsed="true"] .collapse-btn::before {
     content: "[+]";
@@ -1464,9 +1464,39 @@ kbd {
     align-items: center;
     justify-content: center;
   }
-  .ip-card .card-head .ip-summary {
-    max-inline-size: 11rem;
-    font-size: 0.75rem;
+  .ip-card .card-head .card-title-group {
+    flex-wrap: wrap;
+  }
+  .ip-card .card-head {
+    flex-wrap: wrap;
+  }
+  html[data-ip-collapsed="true"] .ip-card .card-head .card-title-group,
+  html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .card-head .card-title-group {
+    display: contents;
+  }
+  html[data-ip-collapsed="true"] .ip-card .card-head h2,
+  html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .card-head h2 {
+    order: 1;
+    margin-inline-end: auto;
+  }
+  html[data-ip-collapsed="true"] .ip-card .card-head .card-actions,
+  html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .card-head .card-actions {
+    order: 2;
+  }
+  html[data-ip-collapsed="true"] .ip-card .card-head .card-status,
+  html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .card-head .card-status {
+    order: 3;
+    flex: 1 0 100%;
+  }
+  html[data-ip-collapsed="true"] .ip-card .card-head .ip-summary,
+  html:not([data-ip-collapsed="false"]) .ip-card[data-collapsed="true"] .card-head .ip-summary {
+    order: 4;
+    flex: 1 0 100%;
+    max-inline-size: 100%;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .ip-card .card-head .ip-summary-copy {
     min-block-size: 44px;
@@ -1475,36 +1505,7 @@ kbd {
   }
 
   
-  .tabs-wrap {
-  position: relative;
-  min-inline-size: 0;
-  max-inline-size: 100%;
-}
-.tabs-wrap::before,
-.tabs-wrap::after {
-  content: "";
-  position: absolute;
-  inset-block: 1px;
-  inline-size: 2rem;
-  pointer-events: none;
-  z-index: 2;
-  opacity: 0;
-  transition: opacity 150ms ease-out;
-}
-.tabs-wrap::before {
-  inset-inline-start: 1px;
-  background: linear-gradient(to right, var(--bg-elev), transparent);
-}
-.tabs-wrap::after {
-  inset-inline-end: 1px;
-  background: linear-gradient(to left, var(--bg-elev), transparent);
-}
-.tabs-wrap.more-start::before,
-.tabs-wrap.more-end::after {
-  opacity: 1;
-}
-
-.tabs {
+  .tabs {
     padding: var(--space-1) var(--space-1) 0 var(--space-1);
     gap: var(--space-1);
   }
@@ -1541,6 +1542,15 @@ kbd {
     flex-wrap: wrap;
     gap: var(--space-1);
     min-inline-size: 0;
+  }
+  .ghost-rerun {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    justify-content: center;
+    padding: var(--space-1) var(--space-2);
+  }
+  .ghost-rerun > span {
+    display: none;
   }
   .history-item-btn,
   .history-list li[role="button"] {
