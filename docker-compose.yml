@@ -9,6 +9,7 @@ services:
     image: netcheck:local
     container_name: netcheck
     restart: unless-stopped
+    stop_grace_period: 20s
     ports:
       # Binds all interfaces (LAN + internet if firewall allows). Set AUTH_TOKEN, firewall it,
       # or use 127.0.0.1:7070:7070 for reverse-proxy-only access.
@@ -30,8 +31,10 @@ services:
       # # Recommended if reachable by untrusted users; optional on trusted LAN
       # AUTH_TOKEN: "your-random-32-char-token-here"
       # GLOBALPING_TOKEN: "your-globalping-token"
-      # # TRUSTED_PROXIES is empty (fail-closed) by default; set specific proxy IPs/CIDRs only
-      # TRUSTED_PROXIES: "127.0.0.1,::1"
+      # # TRUSTED_PROXIES is empty (fail-closed) by default; set specific proxy IPs/CIDRs only.
+      # # On Docker bridge behind a host proxy, use the bridge gateway/subnet (e.g. "172.16.0.0/12"),
+      # # not "127.0.0.1,::1" (which only matches host-network/systemd deployments).
+      # TRUSTED_PROXIES: "172.16.0.0/12"
       # # Set TRUST_CF_HEADER=1 only when behind Cloudflare Tunnel or Cloudflare CDN (with TRUSTED_PROXIES set)
       # TRUST_CF_HEADER: "0"
       # RATE_LIMIT_RPM: "60" # Set to "0" to disable

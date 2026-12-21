@@ -65,6 +65,7 @@ services:
     image: nnt25/netcheck:latest
     container_name: netcheck
     restart: unless-stopped
+    stop_grace_period: 20s
     ports:
       - "7070:7070"
     read_only: true
@@ -83,7 +84,7 @@ services:
       # - AUTH_TOKEN=your-random-token-here
       # - TARGET_POLICY=public
       # - DISABLE_RAW_WHOIS=0
-      # - TRUSTED_PROXIES=127.0.0.1,::1
+      # - TRUSTED_PROXIES=172.16.0.0/12 # Docker bridge gateway/subnet (use 127.0.0.1,::1 for host-network/systemd)
       # - TRUST_CF_HEADER=0
       # - RATE_LIMIT_RPM=60 # Set to 0 to disable rate limit (unlimited)
       # - RATE_LIMIT_BURST=20

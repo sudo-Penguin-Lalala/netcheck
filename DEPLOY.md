@@ -27,6 +27,7 @@ services:
     image: nnt25/netcheck:latest
     container_name: netcheck
     restart: unless-stopped
+    stop_grace_period: 20s
     ports:
       # Proxy pattern: localhost bind, only reachable through your reverse proxy.
       # Direct LAN access instead: use "7070:7070" (all interfaces) + AUTH_TOKEN/firewall. See README bind warning.
@@ -47,7 +48,7 @@ services:
       # - AUTH_TOKEN=your-32-char-random-token-here
       # - TARGET_POLICY=public # public | homelab | unrestricted
       # - DISABLE_RAW_WHOIS=0 # Set to 1 to block outbound TCP port 43
-      # - TRUSTED_PROXIES=127.0.0.1,::1 # Empty (fail-closed) by default
+      # - TRUSTED_PROXIES=172.16.0.0/12 # Empty (fail-closed) by default; use 127.0.0.1,::1 only on host network/systemd
       # - TRUST_CF_HEADER=0 # Set to 1 only when behind Cloudflare
       # - RATE_LIMIT_RPM=60 # Set to 0 to disable rate limit (unlimited)
       # - RATE_LIMIT_BURST=20
@@ -84,7 +85,7 @@ netcheck.example.com {
 }
 ```
 
-*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` in NetCheck so it trusts Caddy's forwarded headers (`TRUST_CF_HEADER` remains `0` by default).
+*Required Environment:* Set `TRUSTED_PROXIES` to the peer IP/CIDR NetCheck sees Caddy connect from: `127.0.0.1,::1` when NetCheck runs on the host (systemd / `network_mode: host`), or the Docker bridge gateway/subnet (e.g. `172.16.0.0/12`, or the exact gateway from `docker network inspect`) when NetCheck runs in Docker bridge networking (`TRUST_CF_HEADER` remains `0` by default).
 
 ---
 
@@ -123,7 +124,7 @@ server {
 }
 ```
 
-*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` (`TRUST_CF_HEADER=0`).
+*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` for host-network/systemd deployments, or your Docker bridge gateway/subnet (e.g. `172.16.0.0/12`) for Docker Compose bridge deployments (`TRUST_CF_HEADER=0`).
 
 ---
 
@@ -180,12 +181,14 @@ Make sure `mod_proxy`, `mod_proxy_http`, `mod_ssl`, and `mod_headers` (for the `
     ProxyPass / http://127.0.0.1:7070/
     ProxyPassReverse / http://127.0.0.1:7070/
 
+    RequestHeader unset CF-Connecting-IP
+
     # Allow long traceroute probe timeouts
     ProxyTimeout 60
 </VirtualHost>
 ```
 
-*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` (`TRUST_CF_HEADER=0`, and unset `CF-Connecting-IP` via `RequestHeader unset CF-Connecting-IP` if not behind Cloudflare).
+*Required Environment:* Set `TRUSTED_PROXIES=127.0.0.1,::1` for host-network/systemd deployments, or your Docker bridge gateway/subnet (e.g. `172.16.0.0/12`) for Docker Compose bridge deployments (`TRUST_CF_HEADER=0`).
 
 ---
 
@@ -214,6 +217,7 @@ services:
     image: nnt25/netcheck:latest
     container_name: netcheck
     restart: unless-stopped
+    stop_grace_period: 20s
     ports:
       # Proxy-only: localhost bind so only local processes (cloudflared) can access port 7070
       - "127.0.0.1:7070:7070"
@@ -253,6 +257,7 @@ services:
     image: nnt25/netcheck:latest
     container_name: netcheck
     restart: unless-stopped
+    stop_grace_period: 20s
     expose:
       - "7070"
     read_only: true
@@ -295,7 +300,7 @@ http://netcheck:7070
 
 Use this pattern if your server exposes public ports (e.g., port 443) directly to the public internet and traffic is routed through Cloudflare's public edge proxies:
 
-- **Behind a local reverse proxy (Nginx/Caddy/Traefik on `127.0.0.1`):** If Nginx or Caddy terminates TLS on the host and proxies to `127.0.0.1:7070`, NetCheck's direct TCP peer is your local proxy—**not** Cloudflare's edge IPs. In that case, `TRUSTED_PROXIES` must include your local proxy IP (`127.0.0.1,::1`), and your reverse proxy should restrict incoming origin traffic to Cloudflare's edge IPs before forwarding `CF-Connecting-IP`.
+- **Behind a local reverse proxy (Nginx/Caddy/Traefik on the host):** If Nginx or Caddy terminates TLS on the host and proxies to `127.0.0.1:7070`, NetCheck's direct TCP peer is your local proxy—**not** Cloudflare's edge IPs. Set `TRUSTED_PROXIES` to `127.0.0.1,::1` if NetCheck runs on the host (systemd / `network_mode: host`), or to the Docker bridge gateway/subnet (e.g. `172.16.0.0/12`) if NetCheck runs in Docker bridge networking, and restrict incoming origin traffic at your reverse proxy to Cloudflare's edge IPs before forwarding `CF-Connecting-IP`.
 - **Direct TCP / PROXY protocol from Cloudflare:** Only when Cloudflare connects directly to NetCheck's TCP peer (or via PROXY protocol) is the direct socket peer one of Cloudflare's public edge IPs. Configure NetCheck to trust Cloudflare's published IP ranges and opt in to `CF-Connecting-IP`:
 
 ```env
