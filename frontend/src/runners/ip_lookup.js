@@ -4,8 +4,8 @@
  * AGPL-3.0 License
  */
 
-import { api } from '../core/api.js?v=38';
-import { escapeHtml } from '../formatters/text.js?v=38';
+import { api } from '../core/api.js?v=40';
+import { escapeHtml } from '../formatters/text.js?v=40';
 
 export async function runIpLookup(payload) {
   const { ip = '' } = payload && typeof payload === 'object' ? payload : {};
@@ -18,8 +18,9 @@ export async function runIpLookup(payload) {
     (data.continent ? ` (${escapeHtml(data.continent)})` : '');
   const geoText = (geoParts.length ? geoParts.join(', ') : '—') +
     (data.continent ? ` (${data.continent})` : '');
-  const asnCode = data.asn
-    ? (String(data.asn).toUpperCase().startsWith('AS') ? String(data.asn) : `AS${data.asn}`)
+  const rawAsn = data.asn != null ? String(data.asn).trim() : '';
+  const asnCode = rawAsn && rawAsn.toUpperCase() !== 'N/A'
+    ? (rawAsn.toUpperCase().startsWith('AS') ? rawAsn : `AS${rawAsn}`)
     : '';
   const asnHtml = asnCode
     ? `${escapeHtml(asnCode)}${data.org ? ` ${escapeHtml(data.org)}` : ''}`

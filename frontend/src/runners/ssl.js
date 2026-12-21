@@ -4,8 +4,8 @@
  * AGPL-3.0 License
  */
 
-import { api } from '../core/api.js?v=38';
-import { escapeHtml, formatDate } from '../formatters/text.js?v=38';
+import { api } from '../core/api.js?v=40';
+import { escapeHtml, formatDate } from '../formatters/text.js?v=40';
 
 export async function runSsl(payload) {
   const { host: rawHost = '', port = 443, location } = payload && typeof payload === 'object' ? payload : {};

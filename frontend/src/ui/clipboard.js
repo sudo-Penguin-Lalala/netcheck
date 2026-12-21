@@ -4,10 +4,33 @@
  * AGPL-3.0 License
  */
 
-import { state } from '../core/state.js?v=38';
-import { buildShareUrl } from './forms.js?v=38';
-import { rerunHistory } from './history.js?v=38';
-import { showToast } from './toast.js?v=38';
+import { state } from '../core/state.js?v=40';
+import { buildShareUrl } from './forms.js?v=40';
+import { rerunHistory } from './history.js?v=40';
+import { showToast } from './toast.js?v=40';
+
+function copyText(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    return navigator.clipboard.writeText(text);
+  }
+  const previousFocus = document.activeElement;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;inset-block-start:0;opacity:0;pointer-events:none';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } finally {
+    ta.remove();
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+  return ok ? Promise.resolve() : Promise.reject(new Error('Clipboard unavailable'));
+}
 
 function markCopied(t) {
   if (!t.dataset.originalLabel) {
@@ -59,7 +82,7 @@ export function initClipboard() {
         }
       }
       try {
-        await navigator.clipboard.writeText(shareUrl);
+        await copyText(shareUrl);
         showToast('Shareable URL copied to clipboard');
         markCopied(t);
       } catch {
@@ -88,7 +111,7 @@ export function initClipboard() {
       return;
     }
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       markCopied(t);
     } catch {
       showToast('Clipboard access denied');

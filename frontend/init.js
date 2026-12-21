@@ -22,10 +22,10 @@
       themeMetas[i].content = themeColor;
     }
 
-    if (localStorage.getItem('nc.ip_collapsed.v1') === 'true') {
-      document.documentElement.dataset.ipCollapsed = 'true';
-    } else {
+    if (localStorage.getItem('nc.ip_collapsed.v1') === 'false') {
       document.documentElement.dataset.ipCollapsed = 'false';
+    } else {
+      document.documentElement.dataset.ipCollapsed = 'true';
     }
 
     if (localStorage.getItem('nc.history_collapsed.v1') === 'true') {

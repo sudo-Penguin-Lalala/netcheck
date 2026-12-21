@@ -4,14 +4,13 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS, safeGetStorage, safeSetStorage } from '../config.js?v=38';
+import { LS_KEYS, safeGetStorage, safeSetStorage } from '../config.js?v=40';
 
 export function applyTheme(theme) {
   const html = document.documentElement;
   const themeBtn = document.getElementById('theme-toggle');
   html.dataset.theme = theme;
   if (themeBtn) {
-    themeBtn.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
     const label = theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
     themeBtn.setAttribute('aria-label', label);
     themeBtn.setAttribute('title', label);

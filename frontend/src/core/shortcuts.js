@@ -4,9 +4,9 @@
  * AGPL-3.0 License
  */
 
-import { TAB_KEY_MAP } from '../config.js?v=38';
-import { selectTab } from '../ui/tabs.js?v=38';
-import { state } from './state.js?v=38';
+import { TAB_KEY_MAP } from '../config.js?v=40';
+import { selectTab } from '../ui/tabs.js?v=40';
+import { state } from './state.js?v=40';
 
 export function initShortcuts() {
   const shortcutsDialog = document.getElementById('shortcuts-dialog');

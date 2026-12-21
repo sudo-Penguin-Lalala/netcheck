@@ -4,16 +4,16 @@
  * AGPL-3.0 License
  */
 
-import { initShortcuts } from './src/core/shortcuts.js?v=38';
-import { runners } from './src/runners/index.js?v=38';
-import { initAuthDialog } from './src/ui/auth_dialog.js?v=38';
-import { initClipboard } from './src/ui/clipboard.js?v=38';
-import { buildShareUrl, initForms, syncHostPortFields } from './src/ui/forms.js?v=38';
-import { initHistory } from './src/ui/history.js?v=38';
-import { initIpCard } from './src/ui/ip_card.js?v=38';
-import { initTabs, selectTab } from './src/ui/tabs.js?v=38';
-import { initTheme } from './src/ui/theme.js?v=38';
-import { hasSecretSeparator, parseHostPort, redactUrl } from './src/formatters/text.js?v=38';
+import { initShortcuts } from './src/core/shortcuts.js?v=40';
+import { runners } from './src/runners/index.js?v=40';
+import { initAuthDialog } from './src/ui/auth_dialog.js?v=40';
+import { initClipboard } from './src/ui/clipboard.js?v=40';
+import { buildShareUrl, initForms, syncHostPortFields } from './src/ui/forms.js?v=40';
+import { initHistory } from './src/ui/history.js?v=40';
+import { initIpCard } from './src/ui/ip_card.js?v=40';
+import { initTabs, selectTab } from './src/ui/tabs.js?v=40';
+import { initTheme } from './src/ui/theme.js?v=40';
+import { hasSecretSeparator, parseHostPort, redactUrl } from './src/formatters/text.js?v=40';
 
 // Share links populate only. Opening a link must never fire a probe or pop
 // the token dialog; the user presses Run explicitly.

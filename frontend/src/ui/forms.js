@@ -4,12 +4,12 @@
  * AGPL-3.0 License
  */
 
-import { toolLabel } from '../config.js?v=38';
-import { state } from '../core/state.js?v=38';
-import { formatHostPort, hasSecretSeparator, isValidIp, parseHostPort, redactUrl } from '../formatters/text.js?v=38';
-import { runners } from '../runners/index.js?v=38';
-import { pushHistory } from './history.js?v=38';
-import { showError, showLoading, showResult } from './results.js?v=38';
+import { toolLabel } from '../config.js?v=40';
+import { state } from '../core/state.js?v=40';
+import { formatHostPort, hasSecretSeparator, isValidIp, parseHostPort, redactUrl } from '../formatters/text.js?v=40';
+import { runners } from '../runners/index.js?v=40';
+import { pushHistory } from './history.js?v=40';
+import { showError, showLoading, showResult } from './results.js?v=40';
 
 // Canonicalize ssl/port payload in place: embedded host:port wins over the
 // port field. Returns an error message or null.
@@ -84,6 +84,7 @@ export function validateBeforeSend(tool, p, form = null) {
       const el = form.querySelector(`[name="${field}"]`);
       if (el) el.setAttribute('aria-invalid', 'true');
     }
+    state.lastTelemetryPayload = null;
     showError(toolLabel(tool), { message: msg, code: 'bad_input' });
     return false;
   };
@@ -229,6 +230,7 @@ export function initForms() {
       if (canonError) {
         const hostEl = form.querySelector('[name="host"]');
         if (hostEl) hostEl.setAttribute('aria-invalid', 'true');
+        state.lastTelemetryPayload = null;
         showError(toolLabel(tool), { message: canonError, code: 'bad_input' });
         return;
       }

@@ -4,9 +4,9 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS, safeGetStorage, safeSetStorage } from '../config.js?v=38';
-import { state } from '../core/state.js?v=38';
-import { showToast } from './toast.js?v=38';
+import { LS_KEYS, safeGetStorage, safeSetStorage } from '../config.js?v=40';
+import { state } from '../core/state.js?v=40';
+import { showToast } from './toast.js?v=40';
 
 export function selectTab(tool, { focus = false, focusInput = focus } = {}) {
   const tabs = [...document.querySelectorAll('[role="tab"]')];
@@ -46,9 +46,28 @@ export function selectTab(tool, { focus = false, focusInput = focus } = {}) {
 
 export function initTabs() {
   const tabs = [...document.querySelectorAll('[role="tab"]')];
+  const tabList = document.querySelector('.tabs');
+  const tabsWrap = document.querySelector('.tabs-wrap');
+
+  const updateScrollHints = () => {
+    if (!tabList || !tabsWrap) return;
+    const moreStart = tabList.scrollLeft > 2;
+    const moreEnd = tabList.scrollLeft + tabList.clientWidth < tabList.scrollWidth - 2;
+    tabsWrap.classList.toggle('more-start', moreStart);
+    tabsWrap.classList.toggle('more-end', moreEnd);
+  };
+
+  if (tabList && tabsWrap) {
+    tabList.addEventListener('scroll', updateScrollHints, { passive: true });
+    window.addEventListener('resize', updateScrollHints, { passive: true });
+    requestAnimationFrame(updateScrollHints);
+  }
 
   tabs.forEach((t) => {
-    t.addEventListener('click', () => selectTab(t.dataset.tool));
+    t.addEventListener('click', () => {
+      selectTab(t.dataset.tool);
+      requestAnimationFrame(updateScrollHints);
+    });
     t.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault();

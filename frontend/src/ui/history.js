@@ -4,9 +4,11 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS, safeGetStorage, safeRemoveStorage, safeSetStorage } from '../config.js?v=38';
-import { formatHostPort, hasSecretSeparator, isValidIp, parseHostPort, redactUrl } from '../formatters/text.js?v=38';
-import { selectTab } from './tabs.js?v=38';
+import { LS_KEYS, safeGetStorage, safeRemoveStorage, safeSetStorage } from '../config.js?v=40';
+import { state } from '../core/state.js?v=40';
+import { formatHostPort, hasSecretSeparator, isValidIp, parseHostPort, redactUrl } from '../formatters/text.js?v=40';
+import { selectTab } from './tabs.js?v=40';
+import { showToast } from './toast.js?v=40';
 
 export const HISTORY_MAX = 50;
 
@@ -275,6 +277,10 @@ export function populateFromHistory(h) {
 let lastRerunTimestamp = -Infinity;
 
 export function rerunHistory(h) {
+  if (state.currentAbortController) {
+    showToast('Cancel running probe first (Esc)');
+    return;
+  }
   const now = performance.now();
   if (now - lastRerunTimestamp < 200) return;
   lastRerunTimestamp = now;

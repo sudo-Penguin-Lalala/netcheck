@@ -4,7 +4,7 @@
  * AGPL-3.0 License
  */
 
-import { escapeHtml } from './text.js?v=38';
+import { escapeHtml } from './text.js?v=40';
 
 export function latencyBand(ms) {
   if (ms === '' || ms === null || ms === undefined) return 'high';

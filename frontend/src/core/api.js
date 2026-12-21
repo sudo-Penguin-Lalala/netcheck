@@ -4,8 +4,8 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS, safeGetStorage } from '../config.js?v=38';
-import { state } from './state.js?v=38';
+import { LS_KEYS, safeGetStorage } from '../config.js?v=40';
+import { state } from './state.js?v=40';
 
 export async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' };

@@ -4,9 +4,9 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS, safeGetStorage, safeRemoveStorage, safeSetStorage } from '../config.js?v=38';
-import { loadIp, retryLoadIpAfterAuth } from './ip_card.js?v=38';
-import { showToast } from './toast.js?v=38';
+import { LS_KEYS, safeGetStorage, safeRemoveStorage, safeSetStorage } from '../config.js?v=40';
+import { loadIp, retryLoadIpAfterAuth } from './ip_card.js?v=40';
+import { showToast } from './toast.js?v=40';
 
 let serverAuthState = 'unknown'; // 'unknown' | 'public' | 'required'
 let tokenRejected = false;
@@ -133,6 +133,9 @@ export function openTokenDialog() {
   if (serverAuthState === 'unknown') checkServerAuth();
   updateAuthStatusUI();
   if (!tokenDialog.open) tokenDialog.showModal();
+  if (tokenInput && window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
+    tokenInput.focus();
+  }
 }
 
 export function initAuthDialog() {

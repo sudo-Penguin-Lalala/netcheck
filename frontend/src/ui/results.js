@@ -4,8 +4,8 @@
  * AGPL-3.0 License
  */
 
-import { state } from '../core/state.js?v=38';
-import { openTokenDialog } from './auth_dialog.js?v=38';
+import { state } from '../core/state.js?v=40';
+import { openTokenDialog } from './auth_dialog.js?v=40';
 
 const resultSection = document.querySelector('.result-section');
 const resultTitle = document.querySelector('[data-result-title]');

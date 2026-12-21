@@ -4,8 +4,8 @@
  * AGPL-3.0 License
  */
 
-import { api } from '../core/api.js?v=38';
-import { escapeHtml } from '../formatters/text.js?v=38';
+import { api } from '../core/api.js?v=40';
+import { escapeHtml } from '../formatters/text.js?v=40';
 
 export async function runWhois(payload) {
   const { target = '' } = payload && typeof payload === 'object' ? payload : {};

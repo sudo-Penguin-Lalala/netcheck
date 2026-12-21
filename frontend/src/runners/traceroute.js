@@ -4,9 +4,9 @@
  * AGPL-3.0 License
  */
 
-import { api } from '../core/api.js?v=38';
-import { formatLatency } from '../formatters/latency.js?v=38';
-import { escapeHtml } from '../formatters/text.js?v=38';
+import { api } from '../core/api.js?v=40';
+import { formatLatency } from '../formatters/latency.js?v=40';
+import { escapeHtml } from '../formatters/text.js?v=40';
 
 export async function runTraceroute(payload) {
   const { host = '', max_hops = 30, location } = payload && typeof payload === 'object' ? payload : {};

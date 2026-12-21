@@ -4,14 +4,60 @@
  * AGPL-3.0 License
  */
 
-import { LS_KEYS, safeGetStorage, safeSetStorage } from '../config.js?v=38';
-import { api } from '../core/api.js?v=38';
-import { isValidIp } from '../formatters/text.js?v=38';
-import { checkServerAuth } from './auth_dialog.js?v=38';
+import { LS_KEYS, safeGetStorage, safeSetStorage } from '../config.js?v=40';
+import { api } from '../core/api.js?v=40';
+import { isValidIp } from '../formatters/text.js?v=40';
+import { checkServerAuth } from './auth_dialog.js?v=40';
 
 let hasLoadedIp = false;
 let deferredForAuthPolicy = false;
 let ipAbortController = null;
+
+function isCopyableIpValue(text) {
+  const v = (text || '').trim();
+  return Boolean(
+    v &&
+    v !== '—' &&
+    v !== 'n/a' &&
+    v !== 'Probing…' &&
+    v !== 'detecting…' &&
+    v !== 'unavailable' &&
+    !v.startsWith('No IPv6 route')
+  );
+}
+
+function syncIpCopyButtons() {
+  document.querySelectorAll('.copy-btn[data-copy-target]').forEach((btn) => {
+    const field = document.querySelector(`[data-field="${btn.dataset.copyTarget}"]`);
+    const copyable = field ? isCopyableIpValue(field.textContent) : false;
+    btn.disabled = !copyable;
+  });
+  const summary = document.querySelector('[data-ip-summary]');
+  const summaryCopyBtn = document.querySelector('.ip-summary-copy');
+  if (summary) {
+    const v4 = document.querySelector('[data-field="ipv4"]')?.textContent?.trim() || '';
+    const v6 = document.querySelector('[data-field="ipv6"]')?.textContent?.trim() || '';
+    const isp = document.querySelector('[data-field="isp"]')?.textContent?.trim() || '';
+    const asn = document.querySelector('[data-field="asn"]')?.textContent?.trim() || '';
+    const loc = document.querySelector('[data-field="location"]')?.textContent?.trim() || '';
+    const ipTarget = isCopyableIpValue(v4) ? 'ipv4' : (isCopyableIpValue(v6) ? 'ipv6' : '');
+    const ip = ipTarget === 'ipv4' ? v4 : (ipTarget === 'ipv6' ? v6 : '');
+    if (summaryCopyBtn) {
+      summaryCopyBtn.dataset.copyTarget = ipTarget || 'ipv4';
+      summaryCopyBtn.disabled = !ipTarget;
+    }
+    const parts = [];
+    if (ip) parts.push(ip);
+    if (isCopyableIpValue(isp)) {
+      const asnFmt = isCopyableIpValue(asn) && asn.toUpperCase() !== 'N/A'
+        ? (asn.toUpperCase().startsWith('AS') ? ` (${asn})` : ` (AS${asn})`)
+        : '';
+      parts.push(`${isp}${asnFmt}`);
+    }
+    if (isCopyableIpValue(loc)) parts.push(loc);
+    summary.textContent = parts.join(' | ');
+  }
+}
 
 function resetIpFields(ipFields) {
   if (ipFields.ipv4) ipFields.ipv4.innerHTML = '<span class="dim">Probing…</span>';
@@ -19,6 +65,7 @@ function resetIpFields(ipFields) {
   if (ipFields.isp) ipFields.isp.innerHTML = '<span class="dim">n/a</span>';
   if (ipFields.asn) ipFields.asn.innerHTML = '<span class="dim">n/a</span>';
   if (ipFields.location) ipFields.location.innerHTML = '<span class="dim">n/a</span>';
+  syncIpCopyButtons();
 }
 
 export async function loadIp() {
@@ -53,6 +100,7 @@ export async function loadIp() {
       deferredForAuthPolicy = true;
       if (ipFields.ipv4) ipFields.ipv4.innerHTML = '<span class="dim">n/a</span>';
       if (ipFields.ipv6) ipFields.ipv6.innerHTML = '<span class="dim">n/a</span>';
+      syncIpCopyButtons();
       if (ipStatus) {
         ipStatus.textContent = 'Auth required';
         ipStatus.dataset.state = 'warn';
@@ -96,6 +144,7 @@ export async function loadIp() {
       ipStatus.textContent = 'OK';
       ipStatus.dataset.state = 'ok';
     }
+    syncIpCopyButtons();
   } catch (err) {
     if (ipAbortController !== controller || controller.signal.aborted || err.isAbort || err.name === 'AbortError') {
       return;
@@ -106,6 +155,7 @@ export async function loadIp() {
     if (ipFields.isp) ipFields.isp.innerHTML = '<span class="dim">n/a</span>';
     if (ipFields.asn) ipFields.asn.innerHTML = '<span class="dim">n/a</span>';
     if (ipFields.location) ipFields.location.innerHTML = '<span class="dim">n/a</span>';
+    syncIpCopyButtons();
     if (ipStatus) {
       ipStatus.textContent = err.code || 'error';
       ipStatus.dataset.state = 'err';
@@ -200,6 +250,7 @@ export async function probeDualStackIps(parentSignal) {
       }
     }),
   ]);
+  syncIpCopyButtons();
   return { ipv4: discoveredV4, ipv6: discoveredV6 };
 }
 
@@ -217,7 +268,7 @@ export function initIpCard() {
   const collapseButton = ipCard.querySelector('.collapse-btn');
   const ipGrid = ipCard.querySelector('[data-ip-grid]');
   const storedCollapsed = safeGetStorage(LS_KEYS.ipCollapsed);
-  const isInitialCollapsed = storedCollapsed === 'true';
+  const isInitialCollapsed = storedCollapsed !== 'false';
   syncIpCollapseState(ipCard, collapseButton, ipGrid, isInitialCollapsed);
 
   if (collapseButton) {
@@ -233,7 +284,6 @@ export function initIpCard() {
     });
   }
 
-  if (!isInitialCollapsed) {
-    loadIp();
-  }
+  syncIpCopyButtons();
+  loadIp();
 }
