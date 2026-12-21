@@ -43,32 +43,9 @@ async function runSmokeTests() {
       pageErrors.push(err.message);
     });
 
-    // Intercept initial IP probe to avoid external network dependencies during smoke test
-    await page.route('**/api/headers', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          client_ip: '127.0.0.1',
-          headers: { 'user-agent': ['PlaywrightSmoke/1.0'] }
-        })
-      });
-    });
-
-    await page.route('**/api/ip', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          ip: '127.0.0.1',
-          isp: 'Localhost',
-          asn: 'AS0',
-          city: 'Localhost',
-          country: 'Mockland'
-        })
-      });
-    });
-
+    // Leave offline-safe Go API endpoints (/api/healthz, /api/headers, /api/ip) unmocked
+    // so PR CI exercises real browser -> Go HTTP wire contracts.
+    // Only intercept external third-party dual-stack hosts to keep smoke deterministic offline.
     await page.route(/^https:\/\/ipv4\.icanhazip\.com(\/|$)/, async (route) => {
       await route.fulfill({
         status: 200,
@@ -101,7 +78,7 @@ async function runSmokeTests() {
       });
     });
 
-    await page.route('**/api/ip-lookup', async (route) => {
+    await page.route(/\/api\/ip-lookup(\/|\?|$)/, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -112,14 +89,6 @@ async function runSmokeTests() {
           org: 'AS0 Local Test',
           asn: 0
         })
-      });
-    });
-
-    await page.route('**/api/healthz', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ status: 'ok', auth_required: false })
       });
     });
 
@@ -271,16 +240,17 @@ async function runSmokeTests() {
     await page.locator('#tab-dns').click();
     await page.locator('#dns-host').fill('rapid-click.example.com');
     await page.locator('#dns-host').focus();
+    await page.waitForTimeout(150); // clear Scenario 5's 120ms form submit debounce
     await page.keyboard.press('Enter');
     const runBtn = page.locator('#panel-dns .run-btn');
-    await page.waitForFunction(() => document.querySelector('#panel-dns .run-btn')?.disabled === true, null, { timeout: 5000 });
+    await page.locator('#panel-dns .run-btn[disabled]').waitFor({ state: 'attached', timeout: 5000 });
     // Resubmit attempts while running: Enter, force-click, requestSubmit.
     await page.keyboard.press('Enter');
     await runBtn.click({ force: true }).catch(() => {});
     await page.evaluate(() => document.querySelector('#panel-dns form')?.requestSubmit());
     await page.locator('[data-result-body]').filter({ hasText: '198.51.100.99' }).waitFor({ state: 'visible', timeout: 8000 });
     assert(dnsHits === 1, `Rapid clicks created ${dnsHits} DNS probes, expected exactly 1`);
-    await page.waitForFunction(() => document.querySelector('#panel-dns .run-btn')?.disabled === false, null, { timeout: 5000 });
+    await page.locator('#panel-dns .run-btn:not([disabled])').waitFor({ state: 'attached', timeout: 5000 });
     await page.unroute('**/api/dns');
     console.log('  PASS: Rapid clicks locked to one probe, Run re-enabled after completion.');
 
@@ -288,16 +258,16 @@ async function runSmokeTests() {
     // Scenario 7: Share link populate-only + scrub
     // -------------------------------------------------------------------------
     console.log('[Scenario 7] Verifying share link populates without auto-run...');
-    let probeHits = 0;
+    let probeHits = [];
     const countProbe = (req) => {
       const p = new URL(req.url()).pathname;
-      if (p.startsWith('/api/') && !['/api/healthz', '/api/ip', '/api/headers'].includes(p)) probeHits += 1;
+      if (p.startsWith('/api/') && !['/api/healthz', '/api/ip', '/api/headers', '/api/ip-lookup'].includes(p)) probeHits.push(p);
     };
     page.on('request', countProbe);
     await page.goto(`${BASE_URL}/?tool=ssl&host=example.com:8443&port=443&junk=secret`, { waitUntil: 'domcontentloaded' });
     await page.locator('#ssl-host').waitFor({ state: 'attached' });
     await page.waitForTimeout(1200);
-    assert(probeHits === 0, `Share link auto-ran ${probeHits} probe(s), expected 0`);
+    assert(probeHits.length === 0, `Share link auto-ran ${probeHits.length} probe(s) (${probeHits.join(', ')}), expected 0`);
     assert((await page.locator('#ssl-host').inputValue()) === 'example.com', 'Share host not populated/split');
     assert((await page.locator('#ssl-port').inputValue()) === '8443', 'Embedded share port did not win/sync to 8443');
     assert(!page.url().includes('junk') && !page.url().includes('secret'), `Share URL not scrubbed: ${page.url()}`);
@@ -331,13 +301,13 @@ async function runSmokeTests() {
     await page.locator('#dns-host').fill('slow.example.com');
     await page.locator('#dns-host').focus();
     await page.keyboard.press('Enter');
-    await page.waitForFunction(() => document.querySelector('#panel-dns .run-btn')?.disabled === true, null, { timeout: 5000 });
+    await page.locator('#panel-dns .run-btn[disabled]').waitFor({ state: 'attached', timeout: 5000 });
     await page.locator('#tab-ping').click();
     await page.locator('#ping-host').fill('example.com');
     await page.locator('#ping-host').focus();
     await page.keyboard.press('Enter');
     await page.locator('[data-result-body]').filter({ hasText: 'ping example.com' }).waitFor({ state: 'visible', timeout: 8000 });
-    await page.waitForFunction(() => document.querySelector('#panel-ping .run-btn')?.disabled === false, null, { timeout: 5000 });
+    await page.locator('#panel-ping .run-btn:not([disabled])').waitFor({ state: 'attached', timeout: 5000 });
     const dnsBtnDisabled = await page.evaluate(() => document.querySelector('#panel-dns .run-btn')?.disabled);
     assert(dnsBtnDisabled === false, 'DNS Run button stranded disabled after cross-tool abort + Ping completion');
     await page.unroute('**/api/dns');
@@ -387,12 +357,27 @@ async function runSmokeTests() {
     assert((await page.locator('#history-list').textContent()).includes('No queries'), 'History UI not cleared');
     console.log('  PASS: Manual sync, encoded field blank, no dialog pop, history cleared.');
 
-    assert(consoleErrors.length === 0, `Console errors during suite: ${consoleErrors.join(' | ')}`);
+    // Scenario 11: Real unmocked browser -> Go API wire-contract integration
+    console.log('[Scenario 11] Verifying live unmocked Go API integration...');
+    // Scenarios 1-10 must have 0 console/page errors before the intentional 403 probe below.
+    assert(consoleErrors.length === 0, `Console errors during scenarios 1-10: ${consoleErrors.join(' | ')}`);
+    assert(pageErrors.length === 0, `Page errors during scenarios 1-10: ${pageErrors.join(' | ')}`);
+    await page.locator('#tab-headers').click();
+    await page.locator('#panel-headers .run-btn').click();
+    await page.locator('[data-result-body]').filter({ hasText: /user-agent/i }).waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('#tab-ping').click();
+    await page.locator('#ping-host').fill('127.0.0.1');
+    await page.locator('#panel-ping .run-btn').click();
+    await page.locator('[data-result-body]').filter({ hasText: /blocked|private_blocked/i }).waitFor({ state: 'visible', timeout: 5000 });
+    console.log('  PASS: Real unmocked /api/headers and /api/ping 403 private_blocked verified.');
+
+    const unexpectedConsoleErrors = consoleErrors.filter((m) => !m.includes('status of 403 (Forbidden)'));
+    assert(unexpectedConsoleErrors.length === 0, `Unexpected console errors during Scenario 11: ${unexpectedConsoleErrors.join(' | ')}`);
     assert(pageErrors.length === 0, `Page errors during suite: ${pageErrors.join(' | ')}`);
 
     const elapsedMs = Date.now() - startTime;
     assert(elapsedMs < SUITE_TIMEOUT_MS, `Smoke test duration exceeded budget: ${elapsedMs}ms >= ${SUITE_TIMEOUT_MS}ms`);
-    console.log(`All 10 smoke scenarios passed successfully in ${elapsedMs}ms (< 45s threshold).`);
+    console.log(`All 11 smoke scenarios passed successfully in ${elapsedMs}ms (< 45s threshold).`);
   } finally {
     await browser.close();
   }
