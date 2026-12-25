@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -81,22 +82,31 @@ func ResetRateLimitersForTest() {
 	ReloadRateLimitConfig()
 }
 
-func getOrCreateClientLimiter(ip string, interval time.Duration, burst int) *rate.Limiter {
-	limiterMu.Lock()
-	defer limiterMu.Unlock()
+func syncLimiterConfig(lim *rate.Limiter, wantLimit rate.Limit, burst int) {
+	if lim.Limit() != wantLimit {
+		lim.SetLimit(wantLimit)
+	}
+	if lim.Burst() != burst {
+		lim.SetBurst(burst)
+	}
+}
 
-	lim, ok := clientLimiters.Get(ip)
-	if ok {
-		if lim.Limit() != rate.Every(interval) {
-			lim.SetLimit(rate.Every(interval))
-		}
-		if lim.Burst() != burst {
-			lim.SetBurst(burst)
-		}
+func getOrCreateClientLimiter(ip string, interval time.Duration, burst int) *rate.Limiter {
+	wantLimit := rate.Every(interval)
+	if lim, ok := clientLimiters.Get(ip); ok {
+		syncLimiterConfig(lim, wantLimit, burst)
 		return lim
 	}
 
-	lim = rate.NewLimiter(rate.Every(interval), burst)
+	limiterMu.Lock()
+	defer limiterMu.Unlock()
+
+	if lim, ok := clientLimiters.Get(ip); ok {
+		syncLimiterConfig(lim, wantLimit, burst)
+		return lim
+	}
+
+	lim := rate.NewLimiter(wantLimit, burst)
 	clientLimiters.Add(ip, lim)
 	return lim
 }
@@ -131,8 +141,9 @@ func RateLimit(next http.Handler) http.Handler {
 		lim := getOrCreateClientLimiter(ip, interval, burst)
 
 		if !lim.Allow() {
+			retryAfter := max(1, int(math.Ceil(interval.Seconds())))
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.Header().Set("Retry-After", "60")
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			w.WriteHeader(http.StatusTooManyRequests)
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"error":   "rate_limited",

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,12 +79,9 @@ func HasInternalDNSSuffix(host string) bool {
 	if lower == "" {
 		return false
 	}
-	for _, suffix := range internalDNSSuffixes {
-		if strings.HasSuffix(lower, suffix) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(internalDNSSuffixes, func(suffix string) bool {
+		return strings.HasSuffix(lower, suffix)
+	})
 }
 
 // IsInternalHostname reports whether host is a single-label hostname or uses an internal DNS suffix,
@@ -262,6 +260,12 @@ func checkTransitionV6(addr netip.Addr, policy TargetPolicy) bool {
 	return false
 }
 
+// IsCGNAT reports whether addr falls inside RFC 6598 Shared Address Space (100.64.0.0/10).
+func IsCGNAT(addr netip.Addr) bool {
+	addr = addr.WithZone("").Unmap()
+	return addr.Is4() && cgnatV4.Contains(addr)
+}
+
 // IsRestrictedIP reports whether an address is restricted under the current target policy.
 func IsRestrictedIP(addr netip.Addr) bool {
 	return IsRestrictedIPWithPolicy(addr, GetTargetPolicy())
@@ -427,7 +431,13 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 		if policy == PolicyPublic && IsInternalHostname(host) {
 			return nil, ErrRestrictedIP
 		}
-		addrs, err := lookupNetIP(ctx, "ip", host)
+		lookupCtx := ctx
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			lookupCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+		}
+		addrs, err := lookupNetIP(lookupCtx, "ip", host)
 		if err != nil {
 			return nil, fmt.Errorf("dns resolution failed for %q: %w", host, err)
 		}
@@ -481,27 +491,11 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 		}
 	}
 	if len(fallbacks) > 0 {
-		if len(primaries) > 4 {
-			primaries = primaries[:4]
-		}
-		if len(fallbacks) > 4 {
-			fallbacks = fallbacks[:4]
-		}
-	} else if len(primaries) > 8 {
-		primaries = primaries[:8]
+		primaries = primaries[:min(len(primaries), 4)]
+		fallbacks = fallbacks[:min(len(fallbacks), 4)]
+	} else {
+		primaries = primaries[:min(len(primaries), 8)]
 	}
-	if len(fallbacks) == 0 {
-		var lastErr error
-		for _, ip := range primaries {
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if err == nil {
-				return conn, nil
-			}
-			lastErr = err
-		}
-		return nil, lastErr
-	}
-
 	dialList := func(dCtx context.Context, ips []netip.Addr) (net.Conn, error) {
 		var lastErr error
 		for _, ip := range ips {
@@ -515,6 +509,9 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 			lastErr = err
 		}
 		return nil, lastErr
+	}
+	if len(fallbacks) == 0 {
+		return dialList(ctx, primaries)
 	}
 
 	type dialResult struct {
@@ -552,13 +549,13 @@ func SSRFDialContextWithPolicy(ctx context.Context, network, address string, pol
 		res := <-ch
 		if res.err == nil && res.conn != nil {
 			cancel()
-			go func(remaining int) {
-				for range remaining {
+			if i == 0 {
+				go func() {
 					if r := <-ch; r.conn != nil {
-						r.conn.Close()
+						_ = r.conn.Close()
 					}
-				}
-			}(1 - i)
+				}()
+			}
 			return res.conn, nil
 		}
 		if firstErr == nil {
@@ -619,7 +616,7 @@ func isSafeTarget(ctx context.Context, target string, policy TargetPolicy) error
 		lookupCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
-	addrs, err := net.DefaultResolver.LookupNetIP(lookupCtx, "ip", target)
+	addrs, err := lookupNetIP(lookupCtx, "ip", target)
 	if err != nil {
 		return fmt.Errorf("target resolution failed: %w", err)
 	}

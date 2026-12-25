@@ -210,8 +210,8 @@ func TestEndToEnd_RateLimitEnforcement(t *testing.T) {
 	if recOver.Code != http.StatusTooManyRequests {
 		t.Fatalf("Expected 429 Too Many Requests on burst exhaustion, got %d", recOver.Code)
 	}
-	if recOver.Header().Get("Retry-After") != "60" {
-		t.Errorf("Expected Retry-After: 60 header on 429 response")
+	if recOver.Header().Get("Retry-After") != "6" {
+		t.Errorf("Expected Retry-After: 6 header on 429 response, got %q", recOver.Header().Get("Retry-After"))
 	}
 }
 

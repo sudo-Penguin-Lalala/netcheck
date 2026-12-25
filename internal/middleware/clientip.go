@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sudo-Penguin-Lalala/netcheck/internal/engine"
 )
 
 var (
@@ -71,6 +73,10 @@ func getTrustedCIDRs() ([]netip.Prefix, bool) {
 			continue
 		}
 		if prefix, err := netip.ParsePrefix(cidr); err == nil {
+			if prefix.Addr().Is4In6() && prefix.Bits() < 96 {
+				log.Printf("[WARN] TRUSTED_PROXIES entry %q ignored: IPv4-mapped IPv6 CIDR must be >= /96", cidr)
+				continue
+			}
 			addr := prefix.Addr().WithZone("").Unmap()
 			bits := prefix.Bits()
 			if prefix.Addr().Is4In6() && bits >= 96 {
@@ -103,12 +109,9 @@ func getTrustedCIDRs() ([]netip.Prefix, bool) {
 
 func isTrustedAddr(addr netip.Addr, trustedPrefixes []netip.Prefix) bool {
 	addr = addr.WithZone("").Unmap()
-	for _, prefix := range trustedPrefixes {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(trustedPrefixes, func(prefix netip.Prefix) bool {
+		return prefix.Contains(addr)
+	})
 }
 
 func isTrustedRemoteAddr(remoteAddr string, trustedPrefixes []netip.Prefix) bool {
@@ -247,8 +250,6 @@ func warnIgnoredCFHeader(remoteHost string) {
 	}
 }
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
-
 // warnUntrustedProxy logs (throttled to once per proxyWarnInterval) when
 // forwarded headers arrive from an untrusted loopback/private/CGNAT peer:
 // almost certainly a reverse proxy whose operator has not set
@@ -258,7 +259,7 @@ var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 // headers is just a spoofer, so it stays silent. Header values never logged.
 func warnUntrustedProxy(r *http.Request, peer netip.Addr, remoteHost string) {
 	peer = peer.WithZone("").Unmap()
-	if !(peer.IsLoopback() || peer.IsPrivate() || peer.IsLinkLocalUnicast() || cgnatPrefix.Contains(peer)) {
+	if !(peer.IsLoopback() || peer.IsPrivate() || peer.IsLinkLocalUnicast() || engine.IsCGNAT(peer)) {
 		return
 	}
 	for _, h := range []string{"X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "Forwarded", "X-Forwarded-Proto"} {

@@ -451,3 +451,33 @@ func TestAuthConfigEnabled(t *testing.T) {
 		t.Fatal("expected Enabled true when AUTH_TOKEN is non-empty")
 	}
 }
+
+func TestSecurityHeaders_CacheHeaderWriter(t *testing.T) {
+	notFound := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	rec404 := httptest.NewRecorder()
+	notFound.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/missing.js", nil))
+	if rec404.Code != http.StatusNotFound || rec404.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("404 static: got %d Cache-Control=%q, want 404 no-store", rec404.Code, rec404.Header().Get("Cache-Control"))
+	}
+
+	okImmutable := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.WriteHeader(http.StatusOK)
+	}))
+	recImm := httptest.NewRecorder()
+	okImmutable.ServeHTTP(recImm, httptest.NewRequest(http.MethodGet, "/assets/abc/app.js", nil))
+	if got := recImm.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Fatalf("immutable header overwritten: %q", got)
+	}
+
+	redir := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/app.js", http.StatusMovedPermanently)
+	}))
+	rec301 := httptest.NewRecorder()
+	redir.ServeHTTP(rec301, httptest.NewRequest(http.MethodGet, "//app.js", nil))
+	if got := rec301.Header().Get("Cache-Control"); got != "" {
+		t.Fatalf("301 static should not set Cache-Control, got %q", got)
+	}
+}

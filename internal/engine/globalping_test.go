@@ -196,3 +196,44 @@ func TestRunMeasurement_CapsDeadlineAt50Seconds(t *testing.T) {
 		t.Fatalf("RunMeasurement failed: %v", err)
 	}
 }
+
+func TestSubmitMeasurement_PropagatesCanceled(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "should-not-run"})
+	}))
+	defer server.Close()
+
+	t.Setenv("GLOBALPING_API", server.URL)
+	t.Setenv("TARGET_POLICY", "unrestricted")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := SubmitMeasurement(ctx, map[string]any{"type": "ping", "target": "1.1.1.1"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %T: %v", err, err)
+	}
+	if _, ok := errors.AsType[*GlobalpingError](err); ok {
+		t.Fatalf("canceled SubmitMeasurement must not wrap as *GlobalpingError: %v", err)
+	}
+}
+
+func TestPollMeasurement_ConsistentDeadlineError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "mid-expired", "status": "in-progress"})
+	}))
+	defer server.Close()
+
+	t.Setenv("GLOBALPING_API", server.URL)
+	t.Setenv("TARGET_POLICY", "unrestricted")
+
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	_, err := PollMeasurement(ctx, "mid-expired")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded from expired PollMeasurement, got %T: %v", err, err)
+	}
+}

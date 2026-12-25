@@ -35,6 +35,8 @@ func TestSanitizeLogMessageSecrets(t *testing.T) {
 		{"path code", "https://x.test/code/CODESECRET8", "CODESECRET8"},
 		{"path reset-token", "https://x.test/reset-token/RESETTOKSECRET9", "RESETTOKSECRET9"},
 		{"path auth-code", "https://x.test/auth-code/AUTHCODESECRET10", "AUTHCODESECRET10"},
+		{"path double slash", "https://x.test/reset//DOUBLESECRET", "DOUBLESECRET"},
+		{"userinfo with at sign", "https://user:p@ssword@example.com/path", "ssword"},
 		{"userinfo query fragment", "https://user:pw@x.test/p?token=QUERYSECRET#FRAGSECRET", "QUERYSECRET"},
 	}
 	for _, tc := range cases {

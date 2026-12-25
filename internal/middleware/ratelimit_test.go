@@ -41,8 +41,8 @@ func TestRateLimit_AllowsUnderBurst(t *testing.T) {
 		t.Fatalf("Expected 429 Too Many Requests on 6th burst request, got %d", rec.Code)
 	}
 
-	if rec.Header().Get("Retry-After") != "60" {
-		t.Errorf("Expected Retry-After header '60', got %q", rec.Header().Get("Retry-After"))
+	if rec.Header().Get("Retry-After") != "6" {
+		t.Errorf("Expected Retry-After header '6', got %q", rec.Header().Get("Retry-After"))
 	}
 }
 

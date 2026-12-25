@@ -58,3 +58,45 @@ func TestGetHTTPClient_CheckRedirect(t *testing.T) {
 		t.Fatal("expected error for http -> https -> http downgrade redirect")
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestUserAgentTransport_DoesNotMutateRequest(t *testing.T) {
+	var seenUA string
+	tr := &userAgentTransport{
+		base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenUA = r.Header.Get("User-Agent")
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		}),
+	}
+
+	// Non-nil empty Header must not be mutated.
+	req, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	if _, err := tr.RoundTrip(req); err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	if got := req.Header.Get("User-Agent"); got != "" {
+		t.Fatalf("original request Header mutated: User-Agent=%q", got)
+	}
+	if seenUA != UserAgent {
+		t.Fatalf("downstream User-Agent=%q, want %q", seenUA, UserAgent)
+	}
+
+	// Nil Header must not panic or mutate original.
+	seenUA = ""
+	reqNil := &http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "https", Host: "example.com"}}
+	if _, err := tr.RoundTrip(reqNil); err != nil {
+		t.Fatalf("RoundTrip nil header: %v", err)
+	}
+	if reqNil.Header != nil {
+		t.Fatalf("original nil Header mutated to %v", reqNil.Header)
+	}
+	if seenUA != UserAgent {
+		t.Fatalf("downstream User-Agent for nil header=%q, want %q", seenUA, UserAgent)
+	}
+}

@@ -90,14 +90,17 @@ func BuildLocations(loc string) []Location {
 	return []Location{{Magic: code}}
 }
 
-func validateAPIBase(raw string) (string, error) {
+// ValidateHTTPSBaseURL validates an upstream base URL, allowing plaintext http
+// only for localhost or loopback IP addresses and rejecting credentials,
+// query strings, and fragments. Empty raw returns defaultURL.
+func ValidateHTTPSBaseURL(raw, defaultURL string) (string, error) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	if raw == "" {
-		return defaultAPIBase, nil
+		return defaultURL, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("GLOBALPING_API must be a plain https base URL without credentials, query, or fragment")
+		return "", errors.New("base URL must be a plain https URL without credentials, query, or fragment")
 	}
 	host := u.Hostname()
 	isLoopback := strings.EqualFold(host, "localhost")
@@ -107,7 +110,15 @@ func validateAPIBase(raw string) (string, error) {
 	if u.Scheme == "https" || (u.Scheme == "http" && isLoopback) {
 		return raw, nil
 	}
-	return "", errors.New("GLOBALPING_API must use https (http allowed only for loopback)")
+	return "", errors.New("base URL must use https (http allowed only for loopback)")
+}
+
+func validateAPIBase(raw string) (string, error) {
+	base, err := ValidateHTTPSBaseURL(raw, defaultAPIBase)
+	if err != nil {
+		return "", fmt.Errorf("GLOBALPING_API: %w", err)
+	}
+	return base, nil
 }
 
 func getAPIBase() (string, error) {
@@ -140,8 +151,8 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 		log.Printf("[ERROR] %v", err)
 		return "", errInvalidAPIBase
 	}
-	url := base + "/measurements"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	reqURL := base + "/measurements"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
@@ -149,12 +160,10 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 
 	resp, err := GetHTTPClient().Do(req)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return "", context.DeadlineExceeded
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return "", err
 		}
-		if !errors.Is(err, context.Canceled) {
-			log.Printf("[ERROR] Globalping SubmitMeasurement failed: %v", err)
-		}
+		log.Printf("[ERROR] Globalping SubmitMeasurement failed: %s", SanitizeLogMessage(err.Error()))
 		return "", &GlobalpingError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "upstream_failure",
@@ -165,6 +174,9 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBytes))
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return "", err
+		}
 		return "", &GlobalpingError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "upstream_failure",
@@ -210,13 +222,20 @@ func SubmitMeasurement(ctx context.Context, payload any) (string, error) {
 	}
 }
 
+func pollContextErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return context.DeadlineExceeded
+}
+
 func PollMeasurement(ctx context.Context, mid string) ([]byte, error) {
 	base, err := getAPIBase()
 	if err != nil {
 		log.Printf("[ERROR] %v", err)
 		return nil, errInvalidAPIBase
 	}
-	url := fmt.Sprintf("%s/measurements/%s", base, url.PathEscape(mid))
+	reqURL := fmt.Sprintf("%s/measurements/%s", base, url.PathEscape(mid))
 	client := GetHTTPClient()
 
 	deadline := time.Now().Add(pollTimeout)
@@ -230,14 +249,10 @@ func PollMeasurement(ctx context.Context, mid string) ([]byte, error) {
 
 	for {
 		if time.Now().After(deadline) {
-			return nil, &GlobalpingError{
-				StatusCode: http.StatusGatewayTimeout,
-				Code:       "timeout",
-				Message:    "Globalping measurement did not finish in time",
-			}
+			return nil, pollContextErr(ctx)
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if err != nil {
 			return nil, fmt.Errorf("create poll request: %w", err)
 		}
@@ -271,9 +286,7 @@ func PollMeasurement(ctx context.Context, mid string) ([]byte, error) {
 			waitDur := getInterval(pollCount)
 			if resp.StatusCode == http.StatusTooManyRequests {
 				if ra, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && ra > 0 {
-					if ra > 5 {
-						ra = 5
-					}
+					ra = min(ra, 5)
 					waitDur = time.Duration(ra) * time.Second
 				}
 			}
@@ -393,7 +406,7 @@ var (
 	// is redacted too: fail-closed beats one diagnostic field).
 	logSecretAssignRe = regexp.MustCompile(`(?i)("[^"]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|session|cookie|authorization|signature)[^"]*"|"[^"]*[-_](?:auth|otp|sig|code)"|"(?:auth|otp|sig|code)(?:[-_][^"]*)?"|\b[\w-]*(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|session|cookie|authorization|signature)[\w-]*|\b[\w-]*[-_](?:auth|otp|sig|code)\b|\b(?:auth|otp|sig|code)(?:[-_][\w-]*)?\b|\bkey)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',;&\])}]+)`)
 	// Path segment after a sensitive keyword: /reset/<token>, /api/key/<...>
-	logSecretPathRe = regexp.MustCompile(`(?i)(/(?:[a-z]+[-_])?(?:reset|verify|confirm|invite|token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|session|auth|otp|code|key|credential|signature|sig)(?:[-_][a-z]+)?/)[^/\s"'<>)\]}]+`)
+	logSecretPathRe = regexp.MustCompile(`(?i)(/(?:[a-z]+[-_])?(?:reset|verify|confirm|invite|token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|session|auth|otp|code|key|credential|signature|sig)(?:[-_][a-z]+)?/+)[^/\s"'<>)\]}]+`)
 	// Long opaque path segment (reset/verify links, signed URLs): /p/<32+ chars>
 	logLongPathSegRe = regexp.MustCompile(`/[A-Za-z0-9_-]{24,}`)
 )
@@ -440,10 +453,13 @@ func SanitizeLogMessage(msg string) string {
 		}
 		i += offset
 		rest := msg[i+3:]
-		at := strings.Index(rest, "@")
-		slash := strings.Index(rest, "/")
-		space := strings.IndexAny(rest, " \t\r\n")
-		if at == -1 || (slash != -1 && slash < at) || (space != -1 && space < at) {
+		end := strings.IndexAny(rest, "/?# \t\r\n\"'()<>}]")
+		authority := rest
+		if end != -1 {
+			authority = rest[:end]
+		}
+		at := strings.LastIndexByte(authority, '@')
+		if at == -1 {
 			offset = i + 3
 			continue
 		}

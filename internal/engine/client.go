@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,11 @@ type userAgentTransport struct {
 }
 
 func (t *userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Header.Get("User-Agent") == "" {
+	if req.Header == nil || req.Header.Get("User-Agent") == "" {
+		req = req.Clone(req.Context())
+		if req.Header == nil {
+			req.Header = make(http.Header)
+		}
 		req.Header.Set("User-Agent", UserAgent)
 	}
 	return t.base.RoundTrip(req)
@@ -73,10 +78,10 @@ func GetHTTPClient() *http.Client {
 				if len(via) >= 5 {
 					return errors.New("stopped after 5 redirects")
 				}
-				for _, prev := range via {
-					if prev.URL.Scheme == "https" && req.URL.Scheme == "http" {
-						return errors.New("disallowed scheme downgrade from https to http")
-					}
+				if req.URL.Scheme == "http" && slices.ContainsFunc(via, func(prev *http.Request) bool {
+					return prev.URL.Scheme == "https"
+				}) {
+					return errors.New("disallowed scheme downgrade from https to http")
 				}
 				host := req.URL.Hostname()
 				if ip, err := netip.ParseAddr(host); err == nil {

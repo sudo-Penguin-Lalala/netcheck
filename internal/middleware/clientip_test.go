@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -99,5 +100,21 @@ func TestExtractClientIP_HeadersPrecedence(t *testing.T) {
 	reqWildcard.Header.Set("X-Real-IP", "192.0.2.99")
 	if ip := ExtractClientIP(reqWildcard); ip != "198.51.100.7" {
 		t.Fatalf("expected rightmost XFF 198.51.100.7 under TRUSTED_PROXIES=*, got %s", ip)
+	}
+}
+
+func TestExtractClientIP_RejectsShort4In6CIDR(t *testing.T) {
+	t.Setenv("TRUSTED_PROXIES", "::ffff:0.0.0.0/0,::ffff:10.0.0.0/24")
+	t.Setenv("TRUST_CF_HEADER", "1")
+
+	for _, remote := range []string{"1.2.3.4:54321", "10.0.0.1:54321"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = remote
+		req.Header.Set("CF-Connecting-IP", "203.0.113.88")
+		req.Header.Set("X-Forwarded-For", "203.0.113.89")
+		want, _, _ := strings.Cut(remote, ":")
+		if got := ExtractClientIP(req); got != want {
+			t.Fatalf("remote=%s: short 4in6 CIDR must be ignored, got %s want %s", remote, got, want)
+		}
 	}
 }

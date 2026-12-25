@@ -45,6 +45,42 @@ func canonicalRequestPath(r *http.Request) string {
 	return path.Clean("/" + strings.Join(parts, "/"))
 }
 
+type cacheHeaderWriter struct {
+	http.ResponseWriter
+	method      string
+	defaultCC   string
+	wroteHeader bool
+}
+
+func (cw *cacheHeaderWriter) WriteHeader(code int) {
+	if cw.wroteHeader {
+		return
+	}
+	cw.wroteHeader = true
+	h := cw.Header()
+	if code >= 400 {
+		if !strings.HasPrefix(h.Get("Cache-Control"), "no-store") {
+			h.Set("Cache-Control", "no-store")
+		}
+	} else if (cw.method == http.MethodGet || cw.method == http.MethodHead) &&
+		(code == http.StatusOK || code == http.StatusNotModified) &&
+		h.Get("Cache-Control") == "" {
+		h.Set("Cache-Control", cw.defaultCC)
+	}
+	cw.ResponseWriter.WriteHeader(code)
+}
+
+func (cw *cacheHeaderWriter) Write(b []byte) (int, error) {
+	if !cw.wroteHeader {
+		cw.WriteHeader(http.StatusOK)
+	}
+	return cw.ResponseWriter.Write(b)
+}
+
+func (cw *cacheHeaderWriter) Unwrap() http.ResponseWriter {
+	return cw.ResponseWriter
+}
+
 func SecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -64,9 +100,17 @@ func SecurityHeaders(next http.Handler) http.Handler {
 			strings.HasSuffix(reqPath, ".png"),
 			strings.HasSuffix(reqPath, ".woff2"),
 			strings.HasSuffix(reqPath, ".ttf"):
-			h.Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=3600")
+			w = &cacheHeaderWriter{
+				ResponseWriter: w,
+				method:         r.Method,
+				defaultCC:      "public, max-age=86400, stale-while-revalidate=3600",
+			}
 		case reqPath == "/" || reqPath == "/index.html":
-			h.Set("Cache-Control", "no-cache, must-revalidate")
+			w = &cacheHeaderWriter{
+				ResponseWriter: w,
+				method:         r.Method,
+				defaultCC:      "no-cache, must-revalidate",
+			}
 		}
 
 		next.ServeHTTP(w, r)
